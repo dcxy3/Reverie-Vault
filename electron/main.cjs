@@ -10,6 +10,7 @@ const { createFileResponse, createPdfResponse } = require("./pdf-stream.cjs");
 const { compactBackupReplacer, createBackupPayload, parseLibraryBackup } = require("./library-backup.cjs");
 const { createBackupHistory } = require("./backup-history.cjs");
 const { createLibraryStore, atomicWriteJson, readJson } = require("./library-store.cjs");
+const { createLibraryTrash } = require("./library-trash.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
@@ -419,6 +420,7 @@ const backupHistory = createBackupHistory({
   directory: backupDirectory, userDataDirectory: app.getPath("userData"),
   readCollections: () => libraryStore.read(), getSettings: readAppSettings
 });
+const libraryTrash = createLibraryTrash({ file: path.join(app.getPath("userData"), "library", "trash.json"), store: libraryStore });
 function ensureMaintenanceAllowed() {
   if (activePlaySessions.size || pendingGameLaunches) throw new Error("请先结束正在运行的游戏，再恢复、移除作品或修复路径");
 }
@@ -2455,6 +2457,17 @@ ipcMain.handle("settings:save", (_event, patch) => {
   atomicWriteJson(settingsFile, next);
   return { ...next, backupDirectory, backupWarning };
 });
+ipcMain.handle("trash:list", () => libraryTrash.list());
+ipcMain.handle("trash:move", (_event, collection, itemId, revision) => {
+  ensureMaintenanceAllowed();
+  return libraryTrash.move(collection, itemId, revision);
+});
+ipcMain.handle("trash:restore", (_event, id, revision) => {
+  ensureMaintenanceAllowed();
+  return libraryTrash.restore(id, revision);
+});
+ipcMain.handle("trash:purge", (_event, id) => libraryTrash.purge(id));
+ipcMain.handle("trash:clear", () => libraryTrash.clear());
 ipcMain.handle("backup:list", () => backupHistory.list());
 ipcMain.handle("backup:create", () => backupHistory.create("手动备份"));
 ipcMain.handle("backup:preview", (_event, id) => backupHistory.preview(id));

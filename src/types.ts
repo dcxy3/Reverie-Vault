@@ -150,10 +150,16 @@ export interface MetadataCandidate {
 
 export interface LibraryState { games: Game[]; readingItems: ReadingItem[]; revision: string }
 export interface AppSettings { autoBackupEnabled: boolean; backupRetention: number; backupDirectory: string; backupWarning: string }
+export interface TrashEntry { id: string; originalId: string; title: string; kind: "game" | ReadingItemKind; removedAt: string }
 export interface BackupVersion { id: string; createdAt: string; reason: string; gameCount: number; readingCount: number; bytes: number; warning?: string }
 export interface BackupPreview extends BackupVersion { games: Array<{ id: string; title: string }>; readingItems: Array<{ id: string; title: string; kind: ReadingItemKind }> }
 
 export interface LauncherApi {
+  listTrashEntries: () => Promise<TrashEntry[]>;
+  moveToTrash: (collection: "games" | "readingItems", itemId: string, revision: string) => Promise<LibraryState & { removedEntry: TrashEntry }>;
+  restoreTrashEntry: (id: string, revision: string) => Promise<LibraryState & { warning?: string }>;
+  purgeTrashEntry: (id: string) => Promise<TrashEntry[]>;
+  clearTrashEntries: () => Promise<TrashEntry[]>;
   loadLibraryState: () => Promise<LibraryState>;
   getAppSettings: () => Promise<AppSettings>;
   saveAppSettings: (patch: Partial<Pick<AppSettings, "autoBackupEnabled" | "backupRetention">>) => Promise<AppSettings>;

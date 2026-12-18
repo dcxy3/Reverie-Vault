@@ -1,6 +1,11 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("galLauncher", {
+  listTrashEntries: () => ipcRenderer.invoke("trash:list"),
+  moveToTrash: (collection, itemId, revision) => ipcRenderer.invoke("trash:move", collection, itemId, revision),
+  restoreTrashEntry: (id, revision) => ipcRenderer.invoke("trash:restore", id, revision),
+  purgeTrashEntry: (id) => ipcRenderer.invoke("trash:purge", id),
+  clearTrashEntries: () => ipcRenderer.invoke("trash:clear"),
   loadLibraryState: () => ipcRenderer.invoke("library:loadState"),
   getAppSettings: () => ipcRenderer.invoke("settings:get"),
   saveAppSettings: (patch) => ipcRenderer.invoke("settings:save", patch),

@@ -66,6 +66,7 @@ function createLibraryHarness(initialGames, apiOverrides = {}) {
     },
     document: { documentElement: { style: { setProperty() {}, removeProperty() {} } } },
     navigator: { onLine: true },
+    confirm: () => true,
     Image: class {},
     setTimeout: () => 1,
     clearTimeout() {},

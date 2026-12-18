@@ -1897,6 +1897,10 @@ button {
    ================================================ */
 
 .toast {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
   position: fixed;
   right: 22px;
   bottom: 22px;
@@ -1914,6 +1918,9 @@ button {
   text-shadow: 0 2px 4px rgba(0, 0, 0, 0.4);
   animation: toastIn 300ms var(--ease-out);
 }
+
+.toast-message { padding: 10px 0; color: inherit; background: transparent; text-align: left; overflow-wrap: anywhere; }
+.toast-undo { flex-shrink: 0; padding: 7px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-color); }
 
 @keyframes toastIn {
   from { opacity: 0; transform: translateY(12px); }

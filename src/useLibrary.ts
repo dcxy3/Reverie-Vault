@@ -5,6 +5,7 @@ import type {
   Game,
   GameStatus,
   LibraryState,
+  TrashEntry,
   MetadataCandidate,
   PickedLaunchFile,
   PlaySessionEndedEvent
@@ -25,6 +26,7 @@ export function useLibrary() {
   const [isInfoOpen, setIsInfoOpen] = useState(false);
   const [draft, setDraft] = useState<Game | null>(null);
   const [notice, setNotice] = useState("");
+  const [lastRemovedEntry, setLastRemovedEntry] = useState<TrashEntry | null>(null);
   const [imageCache, setImageCache] = useState<Record<string, string>>({});
   const [coverCandidates, setCoverCandidates] = useState<CoverCandidate[]>([]);
   const [isCoverPickerOpen, setIsCoverPickerOpen] = useState(false);
@@ -75,10 +77,11 @@ export function useLibrary() {
     setMetadataKeyword("");
     setCtxMenu(null);
     setNotice("");
+    setLastRemovedEntry(null);
     setImageCache({});
   }
   function reportSaveError(error: unknown) {
-    setNotice(error instanceof Error ? error.message : "资料保存失败，请刷新后重试");
+    setNotice(error !== null && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "资料保存失败，请刷新后重试");
   }
   function persistReadingItems(items: ReadingItem[]) {
     const isCurrent = captureLibraryRequest();
@@ -112,9 +115,9 @@ export function useLibrary() {
 
   useEffect(() => {
     if (!notice) return;
-    const timer = setTimeout(() => setNotice(""), 3500);
+    const timer = setTimeout(() => setNotice(""), lastRemovedEntry ? 10000 : 3500);
     return () => clearTimeout(timer);
-  }, [notice]);
+  }, [notice, lastRemovedEntry]);
 
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
@@ -506,18 +509,33 @@ export function useLibrary() {
     setNotice("");
   }
 
-  function deleteGame(game: Game) {
-    if (!confirm(`从启动器中移除「${game.title}」？不会删除硬盘上的游戏文件。`)) return;
-    setGames((current) => {
-      const next = current.filter((item) => item.id !== game.id);
-      if (selectedId === game.id) setSelectedId(next[0]?.id ?? "");
-      const isCurrent = captureLibraryRequest();
-      void window.galLauncher.saveLibrary(next, libraryRevision.current).catch(error => {
-        if (isCurrent()) reportSaveError(error);
-      });
-      return next;
-    });
-    setNotice("已从游戏库移除");
+  async function moveItemToTrash(collection: "games" | "readingItems", itemId: string) {
+    const isCurrent = captureLibraryRequest();
+    try {
+      const result = await window.galLauncher.moveToTrash(collection, itemId, libraryRevision.current);
+      if (!isCurrent()) return false;
+      applyLibraryState(result);
+      setLastRemovedEntry(result.removedEntry);
+      setNotice("已移入资料回收站，可撤销；原文件未删除");
+      return true;
+    } catch (error) {
+      if (isCurrent()) reportSaveError(error);
+      return false;
+    }
+  }
+  async function deleteGame(game: Game) {
+    if (!confirm(`将「${game.title}」移入资料回收站？不会删除硬盘上的游戏文件，可随时恢复资料。`)) return;
+    await moveItemToTrash("games", game.id);
+  }
+  async function undoRemove() {
+    if (!lastRemovedEntry) return;
+    const isCurrent = captureLibraryRequest();
+    try {
+      const result = await window.galLauncher.restoreTrashEntry(lastRemovedEntry.id, libraryRevision.current);
+      if (!isCurrent()) return;
+      applyLibraryState(result);
+      setNotice(result.warning || "已撤销移除，资料与记录已恢复");
+    } catch (error) { if (isCurrent()) reportSaveError(error); }
   }
 
   function startEdit(game: Game) {
@@ -616,14 +634,9 @@ export function useLibrary() {
     });
   }
 
-  function removeReadingItem(item: ReadingItem) {
-    if (!confirm(`从书架中移除「${item.title}」？不会删除硬盘上的本地文件。`)) return false;
-    setReadingItems((current) => {
-      const next = current.filter((entry) => entry.id !== item.id);
-      persistReadingItems(next);
-      return next;
-    });
-    return true;
+  async function removeReadingItem(item: ReadingItem) {
+    if (!confirm(`将「${item.title}」移入资料回收站？不会删除硬盘上的本地文件，可恢复阅读记录。`)) return false;
+    return moveItemToTrash("readingItems", item.id);
   }
 
   function setReadingCover(itemId: string, coverUrl: string, coverSource: string) {
@@ -682,6 +695,7 @@ export function useLibrary() {
     isInfoOpen, setIsInfoOpen,
     draft, setDraft,
     notice, setNotice,
+    lastRemovedEntry, undoRemove,
     imageCache,
     coverCandidates,
     isCoverPickerOpen, setIsCoverPickerOpen,

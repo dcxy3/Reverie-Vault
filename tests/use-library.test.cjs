@@ -2,6 +2,40 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createLibraryHarness, gameFixture } = require("./use-library-harness.cjs");
 
+test("移除等待主进程成功后才更新界面，撤销保留资料且不发出过期自动保存", async () => {
+  const pending = deferred();
+  const entry = { id: "trash-1", originalId: "game-1", title: "原始标题", kind: "game", removedAt: new Date().toISOString() };
+  const game = gameFixture();
+  const harness = createLibraryHarness([game], {
+    moveToTrash: async () => pending.promise,
+    restoreTrashEntry: async () => ({ games: [game], readingItems: [], revision: "restored-revision" })
+  });
+  let lib = await harness.flush();
+  const removal = lib.deleteGame(lib.games[0]);
+  lib = await harness.flush();
+  assert.equal(lib.games.length, 1);
+  pending.resolve({ games: [], readingItems: [], revision: "removed-revision", removedEntry: entry });
+  await removal;
+  lib = await harness.flush();
+  assert.equal(lib.games.length, 0);
+  assert.equal(lib.lastRemovedEntry.id, entry.id);
+  await lib.undoRemove();
+  lib = await harness.flush();
+  assert.equal(lib.games[0].totalPlaySeconds, game.totalPlaySeconds);
+  assert.equal(lib.lastRemovedEntry, null);
+  assert.equal(harness.savedLibraries.length, 0);
+});
+
+test("移入回收站失败时保留当前界面及作品", async () => {
+  const harness = createLibraryHarness([gameFixture()], { moveToTrash: async () => { throw new Error("安全备份失败"); } });
+  let lib = await harness.flush();
+  await lib.deleteGame(lib.games[0]);
+  lib = await harness.flush();
+  assert.equal(lib.games.length, 1);
+  assert.equal(lib.lastRemovedEntry, null);
+  assert.match(lib.notice, /安全备份失败/);
+});
+
 function deferred() {
   let resolve;
   let reject;

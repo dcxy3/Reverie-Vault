@@ -297,9 +297,10 @@ function App() {
       )}
 
       {notice && (
-        <button className="toast" onClick={() => setNotice("")} role="status" aria-live="polite">
-          {notice}
-        </button>
+        <div className="toast" role="status" aria-live="polite">
+          <button className="toast-message" onClick={() => setNotice("")}>{notice}</button>
+          {lib.lastRemovedEntry && <button className="toast-undo" onClick={() => void lib.undoRemove()}>撤销移除</button>}
+        </div>
       )}
     </div>
   );

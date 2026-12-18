@@ -56,7 +56,7 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
   onSaveProgress: (itemId: string, page: number, chapter: string, mangaPage?: number, position?: ReadingPosition) => void;
   onRename: (itemId: string, title: string) => void;
   onAddReadingTime: (itemId: string, seconds: number) => void;
-  onRemoveItem: (item: ReadingItem) => boolean;
+  onRemoveItem: (item: ReadingItem) => Promise<boolean>;
   onSetCover: (itemId: string, coverUrl: string, coverSource: string) => void;
   onSetLocalCover: (itemId: string, coverPath: string) => void;
 }) {
@@ -261,8 +261,8 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
             <div><dt>阅读进度</dt><dd>{selectedItem.lastReadChapter ? `${selectedItem.lastReadChapter}${selectedItem.kind === "manga" && Number.isInteger(selectedItem.lastReadMangaPage) ? ` · 第 ${(selectedItem.lastReadMangaPage ?? 0) + 1} 页` : ""}` : "尚未开始"}</dd></div>
             <div><dt>导入时间</dt><dd>{new Date(selectedItem.importedAt).toLocaleDateString()}</dd></div>
           </dl>
-          <button className="reading-info-delete" type="button" onClick={() => {
-            if (onRemoveItem(selectedItem)) {
+          <button className="reading-info-delete" type="button" onClick={async () => {
+            if (await onRemoveItem(selectedItem)) {
               setIsInfoOpen(false);
               setSelectedItem(null);
             }

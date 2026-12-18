@@ -17,6 +17,25 @@ async function fixture(context) {
   });
   return { ...main, directory, state: await main.call("library:loadState") };
 }
+test("实际IPC：游戏及书架回收、撤销与永久清理只处理元数据", async context => {
+  const main = await fixture(context);
+  const game = gameFixture({ currentSessionId: null, currentSessionStartedAt: null });
+  await main.call("library:save", [game], main.state.revision);
+  const removed = await main.call("trash:move", "games", game.id, main.state.revision);
+  assert.equal(removed.games.length, 0);
+  assert.equal((await main.call("trash:list")).length, 1);
+  const restored = await main.call("trash:restore", removed.removedEntry.id, removed.revision);
+  assert.equal(restored.games[0].title, game.title);
+  const bookPath = path.join(main.directory, "original.txt");
+  fs.writeFileSync(bookPath, "本体必须保留");
+  const book = { id: "book-1", title: "小说", kind: "novel", filePath: bookPath, lastReadPage: 7 };
+  await main.call("reader:save", [book], restored.revision);
+  const removedBook = await main.call("trash:move", "readingItems", book.id, restored.revision);
+  await main.call("trash:purge", removedBook.removedEntry.id);
+  assert.equal(fs.readFileSync(bookPath, "utf8"), "本体必须保留");
+  assert.equal((await main.call("trash:list")).length, 0);
+});
+
 test("实际IPC：设置校验、自动与手动版本备份、预览和恢复，以及旧保存隔离", async context => {
   const main = await fixture(context);
   const game = gameFixture({ currentSessionId: null, currentSessionStartedAt: null });
