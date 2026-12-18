@@ -14,6 +14,7 @@ import type {
   , ReadingItemKind
 } from "./types";
 import { statuses, nowIso, makeGame, formatPlayTime, getTotalPlaySeconds } from "./utils";
+import { createLibraryImageLoader } from "./library-images";
 
 export function useLibrary() {
   const [games, setGames] = useState<Game[]>([]);
@@ -28,6 +29,15 @@ export function useLibrary() {
   const [notice, setNotice] = useState("");
   const [lastRemovedEntry, setLastRemovedEntry] = useState<TrashEntry | null>(null);
   const [imageCache, setImageCache] = useState<Record<string, string>>({});
+  const [visibleImagePaths, updateVisibleImagePaths] = useState<string[]>([]);
+  const setVisibleImagePaths = useMemo(() => (paths: string[]) => {
+    const next = Array.from(new Set(paths.filter(Boolean)));
+    updateVisibleImagePaths(current => current.length === next.length && current.every((path, i) => path === next[i]) ? current : next);
+  }, []);
+  const imageLoader = useRef<ReturnType<typeof createLibraryImageLoader> | null>(null);
+  if (!imageLoader.current) {
+    imageLoader.current = createLibraryImageLoader(path => window.galLauncher.readImageDataUrl(path), setImageCache);
+  }
   const [coverCandidates, setCoverCandidates] = useState<CoverCandidate[]>([]);
   const [isCoverPickerOpen, setIsCoverPickerOpen] = useState(false);
   const [coverPickerGameId, setCoverPickerGameId] = useState("");
@@ -78,7 +88,8 @@ export function useLibrary() {
     setCtxMenu(null);
     setNotice("");
     setLastRemovedEntry(null);
-    setImageCache({});
+    updateVisibleImagePaths([]);
+    imageLoader.current!.reset();
   }
   function reportSaveError(error: unknown) {
     setNotice(error !== null && typeof error === "object" && "message" in error && typeof error.message === "string" ? error.message : "资料保存失败，请刷新后重试");
@@ -151,45 +162,16 @@ export function useLibrary() {
     });
   }, []);
 
+  const selected = useMemo(() => games.find((game) => game.id === selectedId) ?? games[0] ?? null, [games, selectedId]);
+  const requestedImagePaths = useMemo(() => [
+    // The hero is higher priority than overscan covers and picker candidates.
+    selected?.backgroundPath ?? "", selected?.coverPath ?? "",
+    ...visibleImagePaths, ...coverCandidates.map(candidate => candidate.path)
+  ], [selected?.backgroundPath, selected?.coverPath, visibleImagePaths, coverCandidates]);
   useEffect(() => {
-    const paths = Array.from(
-      new Set([...games.flatMap((game) => [game.coverPath, game.backgroundPath]), ...coverCandidates.map((candidate) => candidate.path)].filter(Boolean))
-    );
-    const remote = paths.filter((imagePath) => /^https?:\/\//i.test(imagePath) && imageCache[imagePath] !== imagePath);
-    if (remote.length > 0) {
-      setImageCache((current) => {
-        const next = { ...current };
-        for (const imagePath of remote) next[imagePath] = imagePath;
-        return next;
-      });
-    }
-
-    // An empty result is a cached failure, not an unrequested path. Otherwise
-    // missing files keep updating imageCache and retriggering this effect.
-    const missing = paths.filter((imagePath) => !/^https?:\/\//i.test(imagePath) && !Object.hasOwn(imageCache, imagePath));
-    if (missing.length === 0) return;
-
-    const isCurrent = captureLibraryRequest();
-    let cancelled = false;
-    Promise.all(
-      missing.map(async (imagePath) => {
-        try {
-          return [imagePath, await window.galLauncher.readImageDataUrl(imagePath)] as const;
-        } catch {
-          return [imagePath, ""] as const;
-        }
-      })
-    ).then((entries) => {
-      if (cancelled || !isCurrent()) return;
-      setImageCache((current) => ({ ...current, ...Object.fromEntries(entries) }));
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [games, coverCandidates, imageCache]);
-
-  const selected = games.find((game) => game.id === selectedId) ?? games[0] ?? null;
+    imageLoader.current!.setPaths(requestedImagePaths);
+  }, [requestedImagePaths]);
+  useEffect(() => () => imageLoader.current!.reset(false), []);
   const selectedImage = selected ? imageCache[selected.backgroundPath] || imageCache[selected.coverPath] : "";
   const selectedAssetPath = selected ? selected.backgroundPath || selected.coverPath : "";
 
@@ -263,36 +245,24 @@ export function useLibrary() {
       .filter((game) => !tagFilter || game.tags.includes(tagFilter));
   }, [games, statusFilter, tagFilter]);
 
+  // Parse each date once per library change, not twice per sort comparison.
+  // The two sorted views retain their distinct tie rules without mutating games.
+  const datedGames = useMemo(() => games.map(game => {
+    const lastPlayedAt = game.lastPlayedAt;
+    return { game, title: game.title, hasLastPlayed: Boolean(lastPlayedAt), playedAt: lastPlayedAt ? new Date(lastPlayedAt).getTime() : 0 };
+  }), [games]);
   const collectionGames = useMemo(() => {
-    return games
-      .sort((a, b) => {
-        const left = a.lastPlayedAt ? new Date(a.lastPlayedAt).getTime() : 0;
-        const right = b.lastPlayedAt ? new Date(b.lastPlayedAt).getTime() : 0;
-        return right - left || a.title.localeCompare(b.title);
-      });
-  }, [games]);
+    return [...datedGames]
+      .sort((a, b) => b.playedAt - a.playedAt || a.title.localeCompare(b.title))
+      .map(entry => entry.game);
+  }, [datedGames]);
 
+  // Keep the public path list, but scope it to actual demand. Browser images
+  // load these URLs themselves; preloading the entire library duplicates work.
   const remoteImagePaths = useMemo(
-    () =>
-      Array.from(new Set(games.flatMap((game) => [game.backgroundPath, game.coverPath]).filter((imagePath) => /^https?:\/\//i.test(imagePath)))),
-    [games]
+    () => Array.from(new Set(requestedImagePaths.filter(imagePath => /^https?:\/\//i.test(imagePath)))),
+    [requestedImagePaths]
   );
-
-  useEffect(() => {
-    const preloaders = remoteImagePaths.map((imagePath) => {
-      const image = new Image();
-      image.decoding = "async";
-      image.src = imagePath;
-      return image;
-    });
-
-    return () => {
-      for (const image of preloaders) {
-        image.onload = null;
-        image.onerror = null;
-      }
-    };
-  }, [remoteImagePaths]);
 
   function persistGame(next: Game) {
     setGames((current) => current.map((game) => game.id === next.id ? {
@@ -488,12 +458,7 @@ export function useLibrary() {
   }
 
   function retryFailedImage(imagePath: string) {
-    setImageCache((current) => {
-      if (!Object.hasOwn(current, imagePath) || current[imagePath] !== "") return current;
-      const next = { ...current };
-      delete next[imagePath];
-      return next;
-    });
+    imageLoader.current!.retry(imagePath);
   }
 
   function chooseCover(candidate: CoverCandidate) {
@@ -655,20 +620,28 @@ export function useLibrary() {
     });
   }
 
-  const counts = {
-    total: games.length,
-    active: games.filter((game) => game.status === "进行中").length,
-    done: games.filter((game) => game.status === "已通关").length
-  };
-  const totalSeconds = useMemo(() => {
-    return games.reduce((sum, game) => sum + getTotalPlaySeconds(game, clockTick), 0);
-  }, [games, clockTick]);
-  const recentGames = useMemo(() => {
-    return games
-      .filter((g) => g.lastPlayedAt)
-      .sort((a, b) => new Date(b.lastPlayedAt!).getTime() - new Date(a.lastPlayedAt!).getTime())
-      .slice(0, 3);
+  const { counts, storedPlaySeconds, runningGames } = useMemo(() => {
+    let active = 0, done = 0, storedPlaySeconds = 0;
+    const runningGames: Game[] = [];
+    for (const game of games) {
+      const status = game.status;
+      if (status === "进行中") active++;
+      else if (status === "已通关") done++;
+      storedPlaySeconds += game.totalPlaySeconds ?? 0;
+      if (game.currentSessionStartedAt) runningGames.push(game);
+    }
+    return { counts: { total: games.length, active, done }, storedPlaySeconds, runningGames };
   }, [games]);
+  const totalSeconds = useMemo(() => {
+    return storedPlaySeconds + runningGames.reduce((sum, game) => sum + getTotalPlaySeconds(game, clockTick) - (game.totalPlaySeconds ?? 0), 0);
+  }, [storedPlaySeconds, runningGames, clockTick]);
+  const recentGames = useMemo(() => {
+    return datedGames
+      .filter(entry => entry.hasLastPlayed)
+      .sort((a, b) => b.playedAt - a.playedAt)
+      .slice(0, 3)
+      .map(entry => entry.game);
+  }, [datedGames]);
   const popularTags = useMemo(() => {
     const freq: Record<string, number> = {};
     for (const g of games) {
@@ -697,6 +670,7 @@ export function useLibrary() {
     notice, setNotice,
     lastRemovedEntry, undoRemove,
     imageCache,
+    setVisibleImagePaths,
     coverCandidates,
     isCoverPickerOpen, setIsCoverPickerOpen,
     coverPickerGameId,
