@@ -17,6 +17,30 @@ async function fixture(context) {
   });
   return { ...main, directory, state: await main.call("library:loadState") };
 }
+test("实际IPC：手动检查和映射按预览修复路径，保留统计且拒绝陈旧预览", async context => {
+  const main = await fixture(context);
+  const oldRoot = path.join(main.directory, "old-drive");
+  const newRoot = path.join(main.directory, "new-drive");
+  fs.mkdirSync(newRoot);
+  fs.writeFileSync(path.join(newRoot, "game.exe"), "not executable, test only");
+  const game = gameFixture({ installPath: oldRoot, workingDirectory: oldRoot, executablePath: path.join(oldRoot, "game.exe"), currentSessionId: null, currentSessionStartedAt: null });
+  await main.call("library:save", [game], main.state.revision);
+  const report = await main.call("paths:inspect");
+  assert.equal(report.missing, 3);
+  const preview = await main.call("paths:preview", oldRoot, newRoot);
+  assert.equal(preview.applicable, 3);
+  const fixed = await main.call("paths:apply", preview.token, preview.revision);
+  assert.equal(fixed.games[0].executablePath, path.join(newRoot, "game.exe"));
+  assert.equal(fixed.games[0].totalPlaySeconds, game.totalPlaySeconds);
+  assert.ok((await main.call("backup:list")).some(item => item.reason.includes("修复路径前")));
+  await assert.rejects(main.call("paths:apply", "fake-token", fixed.revision), /预览已失效/);
+  const nextPreview = await main.call("paths:preview", newRoot, oldRoot);
+  await main.call("library:save", [{ ...fixed.games[0], title: "并发的新修改" }], fixed.revision);
+  await assert.rejects(main.call("paths:apply", nextPreview.token, fixed.revision), /已变化/);
+  assert.equal((await main.call("library:loadState")).games[0].title, "并发的新修改");
+  assert.equal(fs.readFileSync(path.join(newRoot, "game.exe"), "utf8"), "not executable, test only");
+});
+
 test("实际IPC：游戏及书架回收、撤销与永久清理只处理元数据", async context => {
   const main = await fixture(context);
   const game = gameFixture({ currentSessionId: null, currentSessionStartedAt: null });

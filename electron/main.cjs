@@ -11,6 +11,7 @@ const { compactBackupReplacer, createBackupPayload, parseLibraryBackup } = requi
 const { createBackupHistory } = require("./backup-history.cjs");
 const { createLibraryStore, atomicWriteJson, readJson } = require("./library-store.cjs");
 const { createLibraryTrash } = require("./library-trash.cjs");
+const { createPathMaintenance } = require("./path-maintenance.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
@@ -2457,6 +2458,10 @@ ipcMain.handle("settings:save", (_event, patch) => {
   atomicWriteJson(settingsFile, next);
   return { ...next, backupDirectory, backupWarning };
 });
+const pathMaintenance = createPathMaintenance({ store: libraryStore, ensureAllowed: ensureMaintenanceAllowed });
+ipcMain.handle("paths:inspect", () => pathMaintenance.inspect());
+ipcMain.handle("paths:preview", (_event, oldRoot, newRoot) => pathMaintenance.preview(oldRoot, newRoot));
+ipcMain.handle("paths:apply", (_event, token, revision) => pathMaintenance.apply(token, revision));
 ipcMain.handle("trash:list", () => libraryTrash.list());
 ipcMain.handle("trash:move", (_event, collection, itemId, revision) => {
   ensureMaintenanceAllowed();

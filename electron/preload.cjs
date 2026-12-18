@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("galLauncher", {
+  inspectLibraryPaths: () => ipcRenderer.invoke("paths:inspect"),
+  previewLibraryPathMapping: (oldRoot, newRoot) => ipcRenderer.invoke("paths:preview", oldRoot, newRoot),
+  applyLibraryPathMapping: (token, revision) => ipcRenderer.invoke("paths:apply", token, revision),
   listTrashEntries: () => ipcRenderer.invoke("trash:list"),
   moveToTrash: (collection, itemId, revision) => ipcRenderer.invoke("trash:move", collection, itemId, revision),
   restoreTrashEntry: (id, revision) => ipcRenderer.invoke("trash:restore", id, revision),
