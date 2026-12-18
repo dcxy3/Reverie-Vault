@@ -8,6 +8,7 @@ const yauzl = require("yauzl");
 const { decodeTextBuffer } = require("./text-decoder.cjs");
 const { createFileResponse, createPdfResponse } = require("./pdf-stream.cjs");
 const { compactBackupReplacer, createBackupPayload, restoreLibraryBackup } = require("./library-backup.cjs");
+const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 
 protocol.registerSchemesAsPrivileged([{
   scheme: "reverie-reader",
@@ -477,10 +478,6 @@ function writeJsonFile(filePath, value) {
   fs.writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
 }
 
-function escapePowerShellString(value) {
-  return String(value || "").replace(/'/g, "''");
-}
-
 function isUsableProcessRoot(root) {
   if (!root) return false;
   const resolved = path.resolve(root);
@@ -498,12 +495,7 @@ function runningProcessIdsUnder(root) {
       resolve([]);
       return;
     }
-    const normalized = path.resolve(root);
-    const script = [
-      `$root = '${escapePowerShellString(normalized)}'`,
-      "if (-not $root.EndsWith('\\\\')) { $root = $root + '\\\\' }",
-      "Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -ExpandProperty ProcessId"
-    ].join("; ");
+    const script = buildProcessQuery(root);
     execFile(
       "powershell.exe",
       ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
@@ -513,7 +505,7 @@ function runningProcessIdsUnder(root) {
           resolve([]);
           return;
         }
-        resolve(String(stdout || "").split(/\r?\n/).map((line) => Number(line.trim())).filter(Number.isFinite));
+        resolve(parseProcessIds(stdout));
       }
     );
   });
