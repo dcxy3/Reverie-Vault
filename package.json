@@ -28,6 +28,7 @@
   "scripts": {
     "dev": "concurrently -k \"vite --host 127.0.0.1\" \"wait-on tcp:5173 && cross-env VITE_DEV_SERVER_URL=http://127.0.0.1:5173 electron .\"",
     "build": "tsc && vite build",
+    "test": "node --test electron/*.test.cjs src/reader/*.test.mjs tests/*.test.cjs",
     "test:encoding": "node --test electron/text-decoder.test.cjs",
     "test:reader": "node --test electron/text-decoder.test.cjs electron/pdf-stream.test.cjs src/reader/text-book.test.mjs",
     "test:reader:ui": "node scripts/test-reader-ui.cjs",

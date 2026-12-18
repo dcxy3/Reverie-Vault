@@ -242,7 +242,19 @@ export function useLibrary() {
   }, [remoteImagePaths]);
 
   function persistGame(next: Game) {
-    setGames((current) => current.map((game) => (game.id === next.id ? { ...next, updatedAt: nowIso() } : game)));
+    setGames((current) => current.map((game) => game.id === next.id ? {
+      ...next,
+      // Editing and online metadata use snapshots. Session events may have
+      // updated these fields while the dialog or network request was pending.
+      playCount: game.playCount,
+      totalPlaySeconds: game.totalPlaySeconds,
+      sessions: game.sessions,
+      currentSessionId: game.currentSessionId,
+      currentSessionStartedAt: game.currentSessionStartedAt,
+      lastPlayedAt: game.lastPlayedAt,
+      createdAt: game.createdAt,
+      updatedAt: nowIso()
+    } : game));
   }
 
   function mergeMetadata(game: Game, metadata: Partial<PickedLaunchFile>) {
