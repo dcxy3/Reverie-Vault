@@ -128,11 +128,7 @@ export function useLibrary() {
       })
     ).then((entries) => {
       if (cancelled) return;
-      setImageCache((current) => {
-        const next = { ...current };
-        for (const [imagePath, dataUrl] of entries) next[imagePath] = dataUrl;
-        return next;
-      });
+      setImageCache((current) => ({ ...current, ...Object.fromEntries(entries) }));
     });
 
     return () => {
@@ -423,7 +419,17 @@ export function useLibrary() {
     }
   }
 
+  function retryFailedImage(imagePath: string) {
+    setImageCache((current) => {
+      if (!Object.hasOwn(current, imagePath) || current[imagePath] !== "") return current;
+      const next = { ...current };
+      delete next[imagePath];
+      return next;
+    });
+  }
+
   function chooseCover(candidate: CoverCandidate) {
+    retryFailedImage(candidate.path);
     setGames((current) =>
       current.map((game) =>
         game.id === coverPickerGameId
@@ -475,6 +481,7 @@ export function useLibrary() {
   async function chooseImage(field: "coverPath" | "backgroundPath") {
     const imagePath = await window.galLauncher.pickImage();
     if (!imagePath || !draft) return;
+    retryFailedImage(imagePath);
     setDraft({ ...draft, [field]: imagePath });
   }
 

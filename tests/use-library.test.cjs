@@ -36,6 +36,58 @@ test("成功封面正常缓存，切换到新路径后可继续读取", async ()
   assert.equal(lib.imageCache["cover-b.png"], "data:image/png;base64,cover-b.png");
 });
 
+for (const field of ["coverPath", "backgroundPath"]) {
+  test(`恢复文件并显式重选同一路径时重新读取${field}`, async () => {
+    let available = false;
+    let reads = 0;
+    const harness = createLibraryHarness([gameFixture({ [field]: "restored.png" })], {
+      pickImage: async () => "restored.png",
+      readImageDataUrl: async () => { reads++; return available ? "data:image/png;base64,restored" : ""; }
+    });
+    let lib = await harness.flush();
+    assert.equal(reads, 1);
+    lib.startEdit(lib.games[0]);
+    lib = await harness.flush();
+    available = true;
+    await lib.chooseImage(field);
+    lib = await harness.flush();
+    lib.saveDraft();
+    lib = await harness.flush();
+    assert.equal(reads, 2);
+    assert.equal(lib.imageCache["restored.png"], "data:image/png;base64,restored");
+  });
+}
+
+test("重新确认同一本地候选封面时可重试失败缓存", async () => {
+  let available = false;
+  let reads = 0;
+  const candidate = { id: "cover", path: "restored.png", title: "封面", source: "本地文件夹", width: 1200, height: 800, score: 1, reason: "测试" };
+  const harness = createLibraryHarness([gameFixture({ coverPath: candidate.path })], {
+    findCoverCandidates: async () => [candidate],
+    readImageDataUrl: async () => { reads++; return available ? "data:image/png;base64,restored" : ""; }
+  });
+  let lib = await harness.flush();
+  await lib.findCovers(lib.games[0]);
+  lib = await harness.flush();
+  assert.equal(reads, 1, "展示候选不能自动循环重试");
+  available = true;
+  lib.chooseCover(candidate);
+  lib = await harness.flush();
+  assert.equal(reads, 2);
+  assert.equal(lib.imageCache[candidate.path], "data:image/png;base64,restored");
+});
+
+test("失败缓存也支持与对象原型同名的相对路径", async () => {
+  let reads = 0;
+  const harness = createLibraryHarness([gameFixture({ coverPath: "__proto__" })], {
+    readImageDataUrl: async () => { reads++; return ""; }
+  });
+  const lib = await harness.flush();
+  assert.equal(reads, 1);
+  assert.equal(Object.hasOwn(lib.imageCache, "__proto__"), true);
+  assert.equal(lib.imageCache["__proto__"], "");
+});
+
 test("编辑期间游戏结束，保存资料不得回滚游玩记录", async () => {
   const harness = createLibraryHarness([gameFixture()]);
   let lib = await harness.flush();
