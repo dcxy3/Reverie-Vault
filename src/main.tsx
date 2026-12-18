@@ -19,6 +19,16 @@ import { StartupExperience } from "./components/StartupExperience";
 import { ResilientImage, useOnlineStatus } from "./network";
 import "./styles.css";
 
+const SettingsCenter = React.lazy(() => import("./components/SettingsCenter"));
+function SettingsLoading({ onClose, failed = false }: { onClose: () => void; failed?: boolean }) {
+  return <div className="settings-loader" role="dialog" aria-modal="true" aria-label="统一设置中心"><div role={failed ? "alert" : "status"}><p>{failed ? "设置组件加载失败，请刷新后重试。" : "正在加载统一设置中心…"}</p><button autoFocus onClick={onClose}>关闭</button>{failed && <button onClick={() => window.location.reload()}>刷新应用</button>}</div></div>;
+}
+class SettingsBoundary extends React.Component<{ children: React.ReactNode; onClose: () => void }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() { return this.state.failed ? <SettingsLoading failed onClose={this.props.onClose} /> : this.props.children; }
+}
+
 const sourceColors: Record<string, string> = {
   "Steam": "#1a9fff",
   "官网": "#4caf50",
@@ -37,6 +47,7 @@ const cinemaFontHref = "https://fonts.googleapis.com/css2?family=Cinzel:wght@500
 function App() {
   const isOnline = useOnlineStatus();
   const lib = useLibrary();
+  const [isSettingsOpen, setIsSettingsOpen] = React.useState(false);
   const {
     statusFilter,
     isEditing,
@@ -87,7 +98,8 @@ function App() {
 
   return (
     <div className={`app-shell ${usesCoverFallback ? "cover-fallback-mode" : "keyvisual-mode"} ${isInfoOpen ? "info-open" : ""}`}>
-      <CinemaLayout lib={lib} />
+      <CinemaLayout lib={lib} onOpenSettings={() => setIsSettingsOpen(true)} />
+      {isSettingsOpen && <SettingsBoundary onClose={() => setIsSettingsOpen(false)}><React.Suspense fallback={<SettingsLoading onClose={() => setIsSettingsOpen(false)} />}><SettingsCenter lib={lib} onClose={() => setIsSettingsOpen(false)} /></React.Suspense></SettingsBoundary>}
       {isInfoOpen && (
         <button
           type="button"

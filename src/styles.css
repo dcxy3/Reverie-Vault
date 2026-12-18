@@ -1919,6 +1919,11 @@ button {
   animation: toastIn 300ms var(--ease-out);
 }
 
+.settings-loader { position: fixed; inset: 0; z-index: 180; display: grid; place-items: center; background: rgba(0, 0, 0, .66); backdrop-filter: blur(12px); }
+.settings-loader > div { padding: 28px; border: 1px solid var(--glass-border-strong); border-radius: 16px; background: #171b22; text-align: center; }
+.settings-loader p { margin-bottom: 16px; }
+.settings-loader button { padding: 8px 18px; margin-inline: 6px; border-radius: 8px; color: var(--text-primary); background: rgba(255, 255, 255, .08); }
+
 .toast-message { padding: 10px 0; color: inherit; background: transparent; text-align: left; overflow-wrap: anywhere; }
 .toast-undo { flex-shrink: 0; padding: 7px 10px; border-radius: 8px; background: var(--accent-soft); color: var(--accent-color); }
 

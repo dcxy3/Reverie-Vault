@@ -17,6 +17,7 @@ import {
   CircleQuestionMark,
   Search,
   SlidersHorizontal,
+  Settings2,
   Upload,
   Video,
   VideoOff
@@ -71,7 +72,7 @@ function mysteryRandom(seed: number) {
   return value - Math.floor(value);
 }
 
-export function CinemaLayout({ lib }: { lib: LibraryController }) {
+export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; onOpenSettings: () => void }) {
   const isOnline = useOnlineStatus();
   const { enabled: startupEnabled, toggle: toggleStartupAnimation } = useStartupAnimation();
   const [isChromePinned, setIsChromePinned] = React.useState(false);
@@ -261,6 +262,9 @@ export function CinemaLayout({ lib }: { lib: LibraryController }) {
         </button>
         <button className={`rail-button mystery ${mysteryClickCount > 0 ? "active" : ""}`} aria-label="神秘小按钮" title={`神秘小按钮（${mysteryClickCount + 1}/3）`} onClick={triggerMysteryButton}>
           <CircleQuestionMark key={mysterySpin} className={mysterySpin > 0 ? "mystery-spin-icon" : undefined} size={20} />
+        </button>
+        <button type="button" className="rail-button" aria-label="统一设置中心" title="统一设置中心 · 数据与缓存位置" onClick={onOpenSettings}>
+          <Settings2 size={19} />
         </button>
         <button
           className={`rail-button pin ${isChromePinned ? "active" : ""}`}

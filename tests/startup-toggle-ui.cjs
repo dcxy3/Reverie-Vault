@@ -17,6 +17,9 @@ function runInElectron() {
   const setPath = app.setPath.bind(app);
   app.setPath = (name, value) => setPath(name, name === "userData" ? directory : value);
   app.setPath("userData", directory);
+  const bootstrap = path.join(directory, "isolated-app-data");
+  fs.mkdirSync(bootstrap, { recursive: true });
+  app.setPath("appData", bootstrap);
   app.getAppPath = () => root;
   const requests = [];
   const deadline = setTimeout(() => { log("TIMEOUT"); app.exit(1); }, 60000);
