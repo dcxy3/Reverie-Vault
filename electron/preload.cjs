@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld("galLauncher", {
   pickReadingItems: (kind) => ipcRenderer.invoke("dialog:pickReadingItems", kind),
   readNovel: (item) => ipcRenderer.invoke("reader:readNovel", item),
   readManga: (item) => ipcRenderer.invoke("reader:readManga", item),
+  releaseReaderResources: () => ipcRenderer.invoke("reader:releaseResources"),
   onReadingContentChanged: (callback) => {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on("reader:contentChanged", listener);

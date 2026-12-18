@@ -5,6 +5,7 @@ const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
 function loadMainHarness(directory, { respectBootstrap = false, singleInstance = true } = {}) {
   const handlers = new Map();
+  const protocols = new Map();
   const app = new EventEmitter();
   const paths = { appData: directory, userData: directory };
   let ready;
@@ -28,7 +29,7 @@ function loadMainHarness(directory, { respectBootstrap = false, singleInstance =
     app, BrowserWindow, dialog, shell,
     Menu: { setApplicationMenu() {} },
     ipcMain: { handle: (channel, callback) => handlers.set(channel, callback) },
-    protocol: { registerSchemesAsPrivileged() {}, handle() {} }
+    protocol: { registerSchemesAsPrivileged() {}, handle: (scheme, handler) => protocols.set(scheme, handler) }
   };
   const mainPath = path.resolve(__dirname, "../electron/main.cjs");
   const localRequire = createRequire(mainPath);
@@ -38,7 +39,7 @@ function loadMainHarness(directory, { respectBootstrap = false, singleInstance =
     console, Buffer, URL, Response, Request, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate
   }, { filename: mainPath });
   if (ready) ready();
-  return { app, dialog, shell, handlers, get window() { return window; },
+  return { app, dialog, shell, handlers, protocols, get window() { return window; },
     async call(channel, ...args) {
       if (!handlers.has(channel)) throw new Error(`Missing IPC ${channel}`);
       return handlers.get(channel)({}, ...args);

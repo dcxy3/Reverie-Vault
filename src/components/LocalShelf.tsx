@@ -73,14 +73,36 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
   const [coverCandidates, setCoverCandidates] = useState<ReadingCoverCandidate[]>([]);
   const [isFindingCovers, setIsFindingCovers] = useState(false);
   const [localCoverUrls, setLocalCoverUrls] = useState<Record<string, string>>({});
+  const [localCoverRevision, setLocalCoverRevision] = useState(0);
 
+  const localCoverCache = useRef(new Map<string, Promise<string>>());
+  // Progress/time/title changes do not change the resources displayed by cards.
+  const localCoverKey = JSON.stringify(items.filter((item) => item.coverPath && !item.coverUrl).map((item) => [item.id, item.coverPath]));
   useEffect(() => {
     let cancelled = false;
-    Promise.all(items.filter((item) => item.coverPath).map(async (item) => [item.id, await window.galLauncher.readImageDataUrl(item.coverPath!)] as const)).then((entries) => {
-      if (!cancelled) setLocalCoverUrls(Object.fromEntries(entries));
-    }).catch(() => undefined);
+    const entries = JSON.parse(localCoverKey) as Array<[string, string]>;
+    const wanted = new Set(entries.map(([, coverPath]) => coverPath));
+    const cache = localCoverCache.current;
+    for (const coverPath of cache.keys()) if (!wanted.has(coverPath)) cache.delete(coverPath);
+    const paths = [...wanted];
+    const loaded = new Map<string, string>();
+    let cursor = 0;
+    const loadNext = async () => {
+      while (!cancelled && cursor < paths.length) {
+        const coverPath = paths[cursor++];
+        let pending = cache.get(coverPath);
+        if (!pending) {
+          pending = window.galLauncher.readImageDataUrl(coverPath).catch(() => "");
+          cache.set(coverPath, pending);
+        }
+        loaded.set(coverPath, await pending);
+      }
+    };
+    void Promise.all(Array.from({ length: Math.min(4, paths.length) }, loadNext)).then(() => {
+      if (!cancelled) setLocalCoverUrls(Object.fromEntries(entries.map(([id, coverPath]) => [id, loaded.get(coverPath) || ""])));
+    });
     return () => { cancelled = true; };
-  }, [items]);
+  }, [localCoverKey, localCoverRevision]);
 
   useEffect(() => {
     if (!selectedItem) return;
@@ -98,15 +120,33 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
   const wheelPageLockRef = useRef(0);
 
-  useEffect(() => window.galLauncher.onReadingContentChanged(({ itemId }) => {
-    if (!reader || reader.item.id !== itemId) return;
-    const currentChapter = reader.pages[pageIndex]?.chapter;
-    void loadReaderPages(reader.item).then(({ title, pages, novel }) => {
-      const matchingPage = pages.findIndex((page) => page.chapter === currentChapter);
-      setReader({ item: reader.item, title, pages, novel });
-      setPageIndex(matchingPage >= 0 ? matchingPage : Math.max(0, Math.min(pageIndex, pages.length - 1)));
-    }).catch(() => undefined);
-  }), [reader, pageIndex]);
+  const readerEpoch = useRef(0);
+  const refreshEpoch = useRef(0);
+  const readerSnapshot = useRef({ reader, pageIndex });
+  readerSnapshot.current = { reader, pageIndex };
+  useEffect(() => {
+    const unsubscribe = window.galLauncher.onReadingContentChanged(({ itemId }) => {
+      const current = readerSnapshot.current;
+      if (!current.reader || current.reader.item.id !== itemId) return;
+      const item = current.reader.item;
+      const session = readerEpoch.current;
+      const refresh = ++refreshEpoch.current;
+      void loadReaderPages(item).then(({ title, pages, novel }) => {
+        if (session !== readerEpoch.current || refresh !== refreshEpoch.current) return;
+        const latest = readerSnapshot.current;
+        const currentChapter = latest.reader?.pages[latest.pageIndex]?.chapter;
+        const matchingPage = pages.findIndex((page) => page.chapter === currentChapter);
+        setReader({ item, title, pages, novel });
+        setPageIndex(matchingPage >= 0 ? matchingPage : Math.max(0, Math.min(latest.pageIndex, pages.length - 1)));
+      }).catch(() => undefined);
+    });
+    return () => {
+      readerEpoch.current++;
+      refreshEpoch.current++;
+      unsubscribe();
+      void window.galLauncher.releaseReaderResources().catch(() => undefined);
+    };
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -144,14 +184,24 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
   }
 
   async function openReader(item: ReadingItem) {
+    const session = ++readerEpoch.current;
+    refreshEpoch.current++;
+    if (reader && readingStartedAt) onAddReadingTime(reader.item.id, Math.max(1, Math.round((Date.now() - readingStartedAt) / 1000)));
+    readerSnapshot.current = { reader: null, pageIndex: 0 };
+    setReader(null);
+    setReadingStartedAt(null);
     try {
+      await window.galLauncher.releaseReaderResources();
+      if (session !== readerEpoch.current) return;
       const { title, pages, novel } = await loadReaderPages(item);
+      if (session !== readerEpoch.current) return;
       setPageIndex(Math.max(0, Math.min(item.lastReadPage ?? 0, pages.length - 1)));
       setMangaPageIndex(Math.max(0, item.lastReadMangaPage ?? 0));
       setMangaOffset(item.lastReadMangaOffset ?? 0);
       setReader({ item, title, pages, novel });
       setReadingStartedAt(Date.now());
     } catch (error) {
+      if (session !== readerEpoch.current) return;
       const content = error instanceof Error ? error.message : "无法打开这本作品。";
       setPageIndex(0);
       setReader({ item, title: item.title, pages: paginateNovel(content) });
@@ -170,9 +220,13 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
   }
 
   function closeReader() {
+    readerEpoch.current++;
+    refreshEpoch.current++;
     if (reader && readingStartedAt) onAddReadingTime(reader.item.id, Math.max(1, Math.round((Date.now() - readingStartedAt) / 1000)));
+    readerSnapshot.current = { reader: null, pageIndex: 0 };
     setReader(null);
     setReadingStartedAt(null);
+    void window.galLauncher.releaseReaderResources().catch(() => undefined);
   }
 
   const activePage = reader?.pages[pageIndex];
@@ -239,7 +293,13 @@ export function LocalShelf({ items, selectedItemId, selectionRequest, onImport, 
             setCoverCandidates(await window.galLauncher.findReadingCoverCandidates(selectedItem));
             setIsFindingCovers(false);
           }}>{!isOnline ? "离线模式：无法查找" : isFindingCovers ? "正在查找封面…" : "查找在线封面"}</button>
-          <button className="reading-cover-search" type="button" onClick={async () => { const path = await window.galLauncher.pickImage(); if (path) onSetLocalCover(selectedItem.id, path); }}><ImagePlus size={15} />上传本地封面</button>
+          <button className="reading-cover-search" type="button" onClick={async () => {
+            const path = await window.galLauncher.pickImage();
+            if (!path) return;
+            localCoverCache.current.delete(path);
+            setLocalCoverRevision((revision) => revision + 1);
+            onSetLocalCover(selectedItem.id, path);
+          }}><ImagePlus size={15} />上传本地封面</button>
           <button className="reading-cover-search" type="button" onClick={() => { setDraftTitle(selectedItem.title); setIsRenaming(true); }}><Pencil size={15} />更改名称</button></div>
           {isRenaming && <form className="reading-rename-form" onSubmit={(event) => {
             event.preventDefault();

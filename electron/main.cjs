@@ -16,6 +16,7 @@ const { createStorageLocation } = require("./storage-location.cjs");
 const { createAppCleanup } = require("./app-cleanup.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
+const { createReaderArchivePool } = require("./reader-archive-pool.cjs");
 
 // Acquire the stable bootstrap-profile lock BEFORE selecting/migrating data.
 // A second process must never copy a profile still owned by the first process.
@@ -65,7 +66,9 @@ for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", 
   const readingWatchers = new Map();
   const readingWatchTimers = new Map();
   const readerResourceUrls = createReaderResourceUrls();
-  const mangaArchiveCache = new Map();
+  const mangaArchivePool = createReaderArchivePool({
+    openArchive: archivePath => yauzl.openPromise(archivePath, { autoClose: false, decodeStrings: true, validateEntrySizes: true })
+  });
   let musicWorker = null;
   let musicRequestId = 0;
   const pendingMusicRequests = new Map();
@@ -73,46 +76,75 @@ for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", 
   let musicSessionCache = null;
   let musicPlaylistCache = null;
 
-  function rejectPendingMusicRequests(error) {
-    for (const request of pendingMusicRequests.values()) {
+  let musicWorkerRestart = null;
+  let musicShuttingDown = false;
+
+  function musicWorkerError(message, worker) {
+    return Object.assign(new Error(message), { worker });
+  }
+
+  function rejectPendingMusicRequests(error, worker) {
+    for (const [id, request] of pendingMusicRequests) {
+      if (worker && request.worker !== worker) continue;
       clearTimeout(request.timer);
+      pendingMusicRequests.delete(id);
       request.reject(error);
     }
-    pendingMusicRequests.clear();
+  }
+
+  function stopMusicWorker(worker, error) {
+    if (musicWorker === worker) musicWorker = null;
+    rejectPendingMusicRequests(error, worker);
+    if (!worker.killed) { try { worker.kill(); } catch {} }
   }
 
   function ensureMusicWorker() {
+    if (musicShuttingDown) throw new Error("应用正在退出");
     if (musicWorker?.connected && !musicWorker.killed) return musicWorker;
+    if (musicWorker) stopMusicWorker(musicWorker, musicWorkerError("音乐服务已停止，请重试", musicWorker));
     const workerPath = path.join(__dirname, "music-worker.cjs");
-    musicWorker = fork(workerPath, [], {
+    const worker = fork(workerPath, [], {
       windowsHide: true,
       silent: true,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NO_COLOR: "1", TEMP: app.getPath("temp"), TMP: app.getPath("temp"), TMPDIR: app.getPath("temp") }
     });
-    musicWorker.on("message", (message) => {
+    musicWorker = worker;
+    worker.on("message", (message) => {
       if (message?.type === "worker-error") {
         console.warn("[music-worker]", message.error);
         return;
       }
       const request = pendingMusicRequests.get(message?.id);
-      if (!request) return;
+      if (!request || request.worker !== worker) return;
       clearTimeout(request.timer);
       pendingMusicRequests.delete(message.id);
       if (message.ok) request.resolve(message.result);
       else request.reject(new Error(message.error || "网易云音乐请求失败"));
     });
-    musicWorker.on("error", (error) => {
-      rejectPendingMusicRequests(new Error(`音乐服务启动失败：${error.message}`));
-      musicWorker = null;
+    worker.on("error", (error) => {
+      stopMusicWorker(worker, musicWorkerError(`音乐服务启动失败：${error.message}`, worker));
     });
-    musicWorker.on("exit", (code) => {
-      rejectPendingMusicRequests(new Error(`音乐服务已停止（代码 ${code ?? "unknown"}），请重试`));
-      musicWorker = null;
+    worker.on("exit", (code) => {
+      if (musicWorker === worker) musicWorker = null;
+      rejectPendingMusicRequests(musicWorkerError(`音乐服务已停止（代码 ${code ?? "unknown"}），请重试`, worker), worker);
     });
     // The third-party module logs heavily during startup. Always drain stdout so its pipe cannot fill and stall it.
-    musicWorker.stdout?.on("data", () => undefined);
-    musicWorker.stderr?.on("data", (data) => console.warn("[music-worker]", String(data).trim()));
-    return musicWorker;
+    worker.stdout?.on("data", () => undefined);
+    worker.stderr?.on("data", (data) => console.warn("[music-worker]", String(data).trim()));
+    return worker;
+  }
+
+  function restartMusicWorker(failedWorker) {
+    if (musicShuttingDown) return Promise.reject(new Error("应用正在退出"));
+    if (musicWorker && musicWorker !== failedWorker && musicWorker.connected && !musicWorker.killed) return Promise.resolve(musicWorker);
+    if (!musicWorkerRestart) {
+      // All requests rejected by one failed process share a single replacement.
+      musicWorkerRestart = Promise.resolve().then(() => {
+        if (musicWorker === failedWorker && failedWorker) stopMusicWorker(failedWorker, musicWorkerError("音乐服务已停止，请重试", failedWorker));
+        return ensureMusicWorker();
+      }).finally(() => { musicWorkerRestart = null; });
+    }
+    return musicWorkerRestart;
   }
 
   function callMusicApiOnce(method, args, timeoutMs = 20000) {
@@ -121,17 +153,15 @@ for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", 
       try { worker = ensureMusicWorker(); } catch (error) { reject(error); return; }
       const id = ++musicRequestId;
       const timer = setTimeout(() => {
-        pendingMusicRequests.delete(id);
-        reject(new Error("网易云音乐请求超时，请检查网络后重试"));
-        try { worker.kill(); } catch {}
+        stopMusicWorker(worker, musicWorkerError("网易云音乐请求超时，请检查网络后重试", worker));
       }, timeoutMs);
-      pendingMusicRequests.set(id, { resolve, reject, timer });
+      pendingMusicRequests.set(id, { resolve, reject, timer, worker });
       try {
-        worker.send({ id, method, args });
+        worker.send({ id, method, args }, (error) => {
+          if (error) stopMusicWorker(worker, musicWorkerError(`音乐服务启动失败：${error.message}`, worker));
+        });
       } catch (error) {
-        clearTimeout(timer);
-        pendingMusicRequests.delete(id);
-        reject(error);
+        stopMusicWorker(worker, musicWorkerError(`音乐服务启动失败：${error.message}`, worker));
       }
     });
   }
@@ -142,6 +172,7 @@ for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", 
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       if (!/音乐服务已停止|音乐服务启动失败|请求超时/.test(message)) throw error;
+      await restartMusicWorker(error.worker);
       return callMusicApiOnce(method, args, timeoutMs);
     }
   }
@@ -252,8 +283,7 @@ function issueMangaResourceUrl(resource) {
 
 function clearReaderResources() {
   readerResourceUrls.clear();
-  for (const archive of mangaArchiveCache.values()) archive.promise.then(({ zipFile }) => zipFile.close()).catch(() => undefined);
-  mangaArchiveCache.clear();
+  mangaArchivePool.clear();
 }
 
 function mangaImageMime(fileName) {
@@ -261,39 +291,35 @@ function mangaImageMime(fileName) {
   return ({ ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".gif": "image/gif", ".bmp": "image/bmp", ".avif": "image/avif" })[extension] || "application/octet-stream";
 }
 
-async function mangaArchiveIndex(archivePath) {
-  const stat = fs.statSync(archivePath);
-  const cached = mangaArchiveCache.get(archivePath);
-  if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) return cached.promise;
-  if (cached) cached.promise.then(({ zipFile }) => zipFile.close()).catch(() => undefined);
-  const promise = (async () => {
-    const zipFile = await yauzl.openPromise(archivePath, { autoClose: false, decodeStrings: true, validateEntrySizes: true });
-    const entries = new Map();
-    for await (const entry of zipFile.eachEntry()) {
-      if (!/\/$/.test(entry.fileName) && /\.(?:jpe?g|png|webp|gif|bmp|avif)$/i.test(entry.fileName)) entries.set(entry.fileName, entry);
-    }
-    return { zipFile, entries };
-  })();
-  mangaArchiveCache.set(archivePath, { size: stat.size, mtimeMs: stat.mtimeMs, promise });
-  promise.catch(() => {
-    if (mangaArchiveCache.get(archivePath)?.promise === promise) mangaArchiveCache.delete(archivePath);
-  });
-  return promise;
-}
-
 async function createArchiveImageResponse(resource) {
-  const { zipFile, entries } = await mangaArchiveIndex(resource.archivePath);
-  const entry = entries.get(resource.entryName);
-  if (!entry) return new Response("Archive image not found", { status: 404 });
-  const stream = await zipFile.openReadStreamPromise(entry);
-  return new Response(Readable.toWeb(stream), {
-    headers: {
-      "Access-Control-Allow-Origin": "*",
-      "Cache-Control": "no-store",
-      "Content-Length": String(entry.uncompressedSize),
-      "Content-Type": resource.mime
+  const generation = mangaArchivePool.generation;
+  const lease = await mangaArchivePool.acquire(resource.archivePath, generation);
+  try {
+    const entry = lease.entries.get(resource.entryName);
+    if (!entry) { lease.release(); return new Response("Archive image not found", { status: 404 }); }
+    const stream = await lease.zipFile.openReadStreamPromise(entry);
+    // Keep the archive pinned until the Node stream is consumed, cancelled or
+    // fails. Cache eviction/reader close cannot truncate an active response.
+    stream.once("end", lease.release);
+    stream.once("close", lease.release);
+    stream.once("error", lease.release);
+    if (generation !== mangaArchivePool.generation) {
+      stream.destroy();
+      lease.release();
+      mangaArchivePool.assertCurrent(generation);
     }
-  });
+    return new Response(Readable.toWeb(stream), {
+      headers: {
+        "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-store",
+        "Content-Length": String(entry.uncompressedSize),
+        "Content-Type": resource.mime
+      }
+    });
+  } catch (error) {
+    lease.release();
+    throw error;
+  }
 }
 
 function registerMangaResourceProtocol() {
@@ -499,9 +525,7 @@ function configureReadingWatchers(items) {
         if (!relevant) return;
         if (item.kind === "manga") {
           const changedPath = isDirectory && fileName ? path.resolve(watchPath, String(fileName)) : item.filePath;
-          const archive = mangaArchiveCache.get(changedPath);
-          if (archive) archive.promise.then(({ zipFile }) => zipFile.close()).catch(() => undefined);
-          mangaArchiveCache.delete(changedPath);
+          mangaArchivePool.invalidate(changedPath);
         }
         clearTimeout(readingWatchTimers.get(itemId));
         readingWatchTimers.set(itemId, setTimeout(() => {
@@ -2839,20 +2863,23 @@ function mangaImagePage(filePath) {
   };
 }
 
-async function mangaArchiveChapter(filePath, title) {
-  const { entries } = await mangaArchiveIndex(filePath);
-  const names = Array.from(entries.keys()).sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true, sensitivity: "base" }));
-  return {
-    title,
-    kind: "images",
-    pages: names.map((entryName) => ({
-      title: path.basename(entryName, path.extname(entryName)),
-      url: issueMangaResourceUrl({ kind: "archive", archivePath: filePath, entryName, mime: mangaImageMime(entryName) })
-    }))
-  };
+async function mangaArchiveChapter(filePath, title, generation) {
+  const lease = await mangaArchivePool.acquire(filePath, generation);
+  try {
+    const names = Array.from(lease.entries.keys()).sort((left, right) => left.localeCompare(right, "zh-CN", { numeric: true, sensitivity: "base" }));
+    return {
+      title,
+      kind: "images",
+      pages: names.map((entryName) => ({
+        title: path.basename(entryName, path.extname(entryName)),
+        url: issueMangaResourceUrl({ kind: "archive", archivePath: filePath, entryName, mime: mangaImageMime(entryName) })
+      }))
+    };
+  } finally { lease.release(); }
 }
 
 async function readMangaDocument(item) {
+  const generation = mangaArchivePool.generation;
   if (!item || item.kind !== "manga" || typeof item.filePath !== "string") throw new Error("The comic entry is invalid");
   if (!fs.existsSync(item.filePath)) throw new Error("The imported comic path no longer exists");
   const stat = fs.statSync(item.filePath);
@@ -2863,11 +2890,12 @@ async function readMangaDocument(item) {
   const chapters = [];
   const imageGroups = new Map();
   for (const filePath of files) {
+    mangaArchivePool.assertCurrent(generation);
     const title = stat.isFile() ? path.basename(filePath, path.extname(filePath)) : mangaRelativeTitle(item.filePath, filePath);
     if (path.extname(filePath).toLowerCase() === ".pdf") {
       chapters.push({ title, kind: "pdf", resourceUrl: issueMangaResourceUrl({ kind: "file", filePath, mime: "application/pdf" }), sortKey: filePath });
     } else if (mangaArchivePattern.test(filePath)) {
-      chapters.push({ ...(await mangaArchiveChapter(filePath, title)), sortKey: filePath });
+      chapters.push({ ...(await mangaArchiveChapter(filePath, title, generation)), sortKey: filePath });
     } else if (mangaImagePattern.test(filePath)) {
       const groupPath = stat.isFile() ? filePath : path.dirname(filePath);
       const group = imageGroups.get(groupPath) || [];
@@ -2886,6 +2914,9 @@ async function readMangaDocument(item) {
 }
 
 ipcMain.handle("reader:readManga", (_event, item) => readMangaDocument(item));
+// Releasing a reader drops handles/indexes, not its stateless capability URLs:
+// old pages remain reopenable after eviction and saved positions are untouched.
+ipcMain.handle("reader:releaseResources", () => { mangaArchivePool.clear(); });
 
 ipcMain.handle("dialog:pickReadingItems", async (_event, kind) => {
   const isManga = kind === "manga";
@@ -3025,15 +3056,18 @@ ipcMain.handle("library:import", async (_event, revision) => {
 });
 
 ipcMain.handle("image:readDataUrl", async (_event, imagePath) => {
-  if (!imagePath || !fs.existsSync(imagePath)) return "";
-  const ext = path.extname(imagePath).toLowerCase();
-  const mime =
-    ext === ".png" ? "image/png" :
-    ext === ".webp" ? "image/webp" :
-    ext === ".bmp" ? "image/bmp" :
-    "image/jpeg";
-  const data = fs.readFileSync(imagePath).toString("base64");
-  return `data:${mime};base64,${data}`;
+  if (typeof imagePath !== "string" || !imagePath) return "";
+  try {
+    const stat = await fs.promises.stat(imagePath);
+    if (!stat.isFile()) return "";
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return "";
+    throw error;
+  }
+  // Keep the existing string-source API, but stream the original image through
+  // our authenticated local protocol. No whole-file/base64 copy crosses IPC;
+  // the browser only requests and decodes images it actually needs to display.
+  return issueMangaResourceUrl({ kind: "file", filePath: path.resolve(imagePath), mime: mangaImageMime(imagePath) });
 });
 
 function complementaryButtonPalette(image) {
@@ -3301,6 +3335,7 @@ app.whenReady().then(() => {
 });
 
 app.on("before-quit", () => {
+  musicShuttingDown = true;
   if (musicWorker && !musicWorker.killed) {
     try { musicWorker.kill(); } catch {}
     musicWorker = null;

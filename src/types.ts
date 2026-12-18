@@ -194,6 +194,7 @@ export interface LauncherApi {
   pickReadingItems: (kind: ReadingItemKind) => Promise<PickedReadingItem[]>;
   readNovel: (item: ReadingItem) => Promise<ReadingTextDocument>;
   readManga: (item: ReadingItem) => Promise<ReadingMangaDocument>;
+  releaseReaderResources: () => Promise<void>;
   onReadingContentChanged: (callback: (payload: { itemId: string }) => void) => () => void;
   toggleFullscreen: () => Promise<boolean>;
   openCiallo: () => Promise<void>;
