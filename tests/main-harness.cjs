@@ -3,7 +3,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const { EventEmitter } = require("node:events");
 const { createRequire } = require("node:module");
-function loadMainHarness(directory) {
+function loadMainHarness(directory, { respectBootstrap = false, singleInstance = true } = {}) {
   const handlers = new Map();
   const app = new EventEmitter();
   const paths = { appData: directory, userData: directory };
@@ -11,10 +11,12 @@ function loadMainHarness(directory) {
   let window;
   Object.assign(app, {
     getPath: name => paths[name],
-    setPath: (name, value) => { paths[name] = name === "userData" ? directory : value; },
+    setPath: (name, value) => { paths[name] = name === "userData" && !respectBootstrap ? directory : value; },
+    requestSingleInstanceLock: () => singleInstance,
     getAppPath: () => path.resolve(__dirname, ".."),
     whenReady: () => ({ then: callback => { ready = callback; } }),
-    quit() {}, relaunch() {}
+    quitCalls: 0, relaunchCalls: 0,
+    quit() { app.quitCalls++; }, relaunch() { app.relaunchCalls++; }
   });
   class BrowserWindow extends EventEmitter {
     constructor() { super(); this.webContents = new EventEmitter(); this.webContents.send = () => {}; window = this; }
@@ -34,7 +36,7 @@ function loadMainHarness(directory) {
     process: { platform: process.platform, env: { ...process.env, VITE_DEV_SERVER_URL: "", PROXY_PORT: "" } },
     console, Buffer, URL, Response, Request, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate
   }, { filename: mainPath });
-  ready();
+  if (ready) ready();
   return { app, dialog, handlers, get window() { return window; },
     async call(channel, ...args) {
       if (!handlers.has(channel)) throw new Error(`Missing IPC ${channel}`);

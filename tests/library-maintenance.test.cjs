@@ -17,6 +17,51 @@ async function fixture(context) {
   });
   return { ...main, directory, state: await main.call("library:loadState") };
 }
+test("实际启动流程：统一运行目录、下次启动迁移与单实例保护", async context => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "reverie-bootstrap-test-"));
+  const instances = [];
+  context.after(() => {
+    for (const instance of instances) instance.app.emit("before-quit");
+    assert.equal(path.dirname(directory), path.resolve(os.tmpdir()));
+    assert.ok(path.basename(directory).startsWith("reverie-bootstrap-test-"));
+    fs.rmSync(directory, { recursive: true, force: true });
+  });
+  const secondary = loadMainHarness(directory, { respectBootstrap: true, singleInstance: false });
+  assert.equal(secondary.app.quitCalls, 1);
+  assert.equal(secondary.handlers.size, 0);
+  assert.equal(fs.existsSync(path.join(directory, "Reverie Vault")), false);
+  const first = loadMainHarness(directory, { respectBootstrap: true });
+  instances.push(first);
+  const original = first.app.getPath("userData");
+  assert.equal(first.app.getPath("sessionData"), original);
+  for (const key of ["temp", "logs", "crashDumps"]) assert.equal(path.dirname(first.app.getPath(key)), original);
+  const cover = path.join(original, "library", "covers", "cover.jpg");
+  fs.mkdirSync(path.dirname(cover), { recursive: true });
+  fs.writeFileSync(cover, "cover bytes");
+  const state = await first.call("library:loadState");
+  const game = gameFixture({ coverPath: cover, currentSessionId: null, currentSessionStartedAt: null });
+  await first.call("library:save", [game], state.revision);
+  const target = path.join(directory, "custom-data");
+  const pending = await first.call("storage:relocate", target, state.revision);
+  assert.equal(pending.pendingDirectory, target);
+  assert.equal(pending.restartRequired, true);
+  assert.equal(first.app.getPath("userData"), original, "活动profile不能在运行中切换");
+  await assert.rejects(first.call("game:launch", game), /即将重启/);
+  await new Promise(resolve => setTimeout(resolve, 275));
+  assert.equal(first.app.relaunchCalls, 1);
+  assert.equal(first.app.quitCalls, 1);
+  first.app.emit("before-quit");
+  const second = loadMainHarness(directory, { respectBootstrap: true });
+  instances.push(second);
+  assert.equal(second.app.getPath("userData"), target);
+  const migrated = await second.call("library:loadState");
+  assert.equal(migrated.games[0].title, game.title);
+  assert.equal(migrated.games[0].coverPath, path.join(target, "library", "covers", "cover.jpg"));
+  assert.equal(fs.readFileSync(cover, "utf8"), "cover bytes");
+  assert.equal(fs.readFileSync(migrated.games[0].coverPath, "utf8"), "cover bytes");
+  assert.equal((await second.call("storage:get")).directory, target);
+});
+
 test("实际IPC：手动检查和映射按预览修复路径，保留统计且拒绝陈旧预览", async context => {
   const main = await fixture(context);
   const oldRoot = path.join(main.directory, "old-drive");

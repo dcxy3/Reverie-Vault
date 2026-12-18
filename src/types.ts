@@ -154,12 +154,16 @@ export interface TrashEntry { id: string; originalId: string; title: string; kin
 export interface BackupVersion { id: string; createdAt: string; reason: string; gameCount: number; readingCount: number; bytes: number; warning?: string }
 export interface BackupPreview extends BackupVersion { games: Array<{ id: string; title: string }>; readingItems: Array<{ id: string; title: string; kind: ReadingItemKind }> }
 
+export interface StorageLocation { directory: string; defaultDirectory: string; pendingDirectory: string | null; restartRequired: boolean; migrationWarning?: string }
 export interface LibraryPathIssue { collection: "games" | "readingItems"; itemId: string; title: string; field: string; path: string; status: "missing" | "unavailable" | "wrong-type"; message: string }
 export interface LibraryPathReport { checked: number; healthy: number; missing: number; unavailable: number; wrongType: number; issues: LibraryPathIssue[]; skipped: number; uniquePaths: number }
 export interface LibraryPathChange { collection: "games" | "readingItems"; itemId: string; title: string; field: string; oldPath: string; newPath: string; exists: boolean; status: "healthy" | "missing" | "unavailable" | "wrong-type"; applicable: boolean; message: string }
 export interface LibraryPathMappingPreview { token: string; revision: string; oldRoot: string; newRoot: string; changes: LibraryPathChange[]; applicable: number; checked: number; skipped: number; uniquePaths: number }
 
 export interface LauncherApi {
+  getStorageLocation: () => Promise<StorageLocation>;
+  relocateAppData: (newDirectory: string, revision: string) => Promise<StorageLocation>;
+  openDataFolder: () => Promise<void>;
   inspectLibraryPaths: () => Promise<LibraryPathReport>;
   previewLibraryPathMapping: (oldRoot: string, newRoot: string) => Promise<LibraryPathMappingPreview>;
   applyLibraryPathMapping: (token: string, revision: string) => Promise<LibraryState>;

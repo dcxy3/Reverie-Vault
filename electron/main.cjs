@@ -12,9 +12,15 @@ const { createBackupHistory } = require("./backup-history.cjs");
 const { createLibraryStore, atomicWriteJson, readJson } = require("./library-store.cjs");
 const { createLibraryTrash } = require("./library-trash.cjs");
 const { createPathMaintenance } = require("./path-maintenance.cjs");
+const { createStorageLocation } = require("./storage-location.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
+// Acquire the stable bootstrap-profile lock BEFORE selecting/migrating data.
+// A second process must never copy a profile still owned by the first process.
+if (typeof app.requestSingleInstanceLock === "function" && !app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
 protocol.registerSchemesAsPrivileged([{
   scheme: "reverie-reader",
   privileges: { standard: true, secure: true, corsEnabled: true, supportFetchAPI: true, stream: true }
@@ -23,12 +29,26 @@ protocol.registerSchemesAsPrivileged([{
 // Keep existing libraries and settings available after the visible product rename.
 const legacyUserDataPath = path.join(app.getPath("appData"), "gal-launcher");
 const reverieUserDataPath = path.join(app.getPath("appData"), "Reverie Vault");
-app.setPath("userData", fs.existsSync(legacyUserDataPath) ? legacyUserDataPath : reverieUserDataPath);
+const storageLocation = createStorageLocation({
+  configPath: path.join(reverieUserDataPath, "storage-location.json"),
+  defaultDirectory: fs.existsSync(legacyUserDataPath) ? legacyUserDataPath : reverieUserDataPath
+});
+const storageStartup = storageLocation.resolve();
+fs.mkdirSync(storageStartup.directory, { recursive: true });
+app.setPath("userData", storageStartup.directory);
+const applicationDataRoot = app.getPath("userData");
+app.setPath("sessionData", applicationDataRoot);
+for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", "crash-dumps"]]) {
+  const directory = path.join(applicationDataRoot, child);
+  fs.mkdirSync(directory, { recursive: true });
+  app.setPath(name, directory);
+}
 
   const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   let mainWindow;
   const activePlaySessions = new Map();
   let pendingGameLaunches = 0;
+  let relocationPending = false;
   const readingWatchers = new Map();
   const readingWatchTimers = new Map();
   const readerResourceUrls = createReaderResourceUrls();
@@ -54,7 +74,7 @@ app.setPath("userData", fs.existsSync(legacyUserDataPath) ? legacyUserDataPath :
     musicWorker = fork(workerPath, [], {
       windowsHide: true,
       silent: true,
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NO_COLOR: "1" }
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", NO_COLOR: "1", TEMP: app.getPath("temp"), TMP: app.getPath("temp"), TMPDIR: app.getPath("temp") }
     });
     musicWorker.on("message", (message) => {
       if (message?.type === "worker-error") {
@@ -423,6 +443,7 @@ const backupHistory = createBackupHistory({
 });
 const libraryTrash = createLibraryTrash({ file: path.join(app.getPath("userData"), "library", "trash.json"), store: libraryStore });
 function ensureMaintenanceAllowed() {
+  if (relocationPending) throw new Error("即将重启迁移数据，请稍候");
   if (activePlaySessions.size || pendingGameLaunches) throw new Error("请先结束正在运行的游戏，再恢复、移除作品或修复路径");
 }
 function clearRestoredSessions(collections) {
@@ -2450,6 +2471,23 @@ async function findCoverCandidates(game, forceRefresh = false) {
 
 ipcMain.handle("library:load", async () => (await loadRuntimeLibraryState()).games);
 ipcMain.handle("library:loadState", () => loadRuntimeLibraryState());
+function runtimeStorageStatus() {
+  return { ...storageLocation.getStatus(), directory: applicationDataRoot, ...(storageStartup.migrationWarning ? { migrationWarning: storageStartup.migrationWarning } : {}) };
+}
+ipcMain.handle("storage:get", () => runtimeStorageStatus());
+ipcMain.handle("storage:openFolder", async () => {
+  const error = await shell.openPath(applicationDataRoot);
+  if (error) throw new Error(error);
+});
+ipcMain.handle("storage:relocate", (_event, newDirectory, revision) => {
+  ensureMaintenanceAllowed();
+  libraryStore.assertRevision(revision);
+  backupHistory.create("切换应用数据目录前的安全备份");
+  storageLocation.stage(newDirectory);
+  relocationPending = true;
+  setTimeout(() => { app.relaunch(); app.quit(); }, 250);
+  return runtimeStorageStatus();
+});
 ipcMain.handle("settings:get", () => ({ ...readAppSettings(), backupDirectory, backupWarning }));
 ipcMain.handle("settings:save", (_event, patch) => {
   if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !["autoBackupEnabled", "backupRetention"].includes(key))) throw new Error("设置参数无效");
@@ -3146,6 +3184,7 @@ function finishPlaySession(sessionId) {
 
 
 ipcMain.handle("game:launch", async (_event, game) => {
+  if (relocationPending) throw new Error("即将重启迁移数据，暂不能启动游戏");
   pendingGameLaunches++;
   try {
   if (!game?.executablePath || !fs.existsSync(game.executablePath)) {
@@ -3239,3 +3278,10 @@ app.on("window-all-closed", () => {
 app.on("activate", () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
+app.on("second-instance", () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+} // Primary instance only.

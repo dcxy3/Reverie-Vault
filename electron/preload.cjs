@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("galLauncher", {
+  getStorageLocation: () => ipcRenderer.invoke("storage:get"),
+  relocateAppData: (newDirectory, revision) => ipcRenderer.invoke("storage:relocate", newDirectory, revision),
+  openDataFolder: () => ipcRenderer.invoke("storage:openFolder"),
   inspectLibraryPaths: () => ipcRenderer.invoke("paths:inspect"),
   previewLibraryPathMapping: (oldRoot, newRoot) => ipcRenderer.invoke("paths:preview", oldRoot, newRoot),
   applyLibraryPathMapping: (token, revision) => ipcRenderer.invoke("paths:apply", token, revision),
