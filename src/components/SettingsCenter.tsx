@@ -5,6 +5,7 @@ import { AlertTriangle, Archive, Check, ChevronRight, Database, FolderOpen, Hard
 import type { AppSettings, BackupPreview, BackupVersion, LibraryState } from "../types";
 import type { LibraryController } from "../useLibrary";
 import { useStartupAnimation } from "./StartupExperience";
+import { AppDataCleanup } from "./AppDataCleanup";
 import "./SettingsCenter.css";
 
 type Tab = "general" | "backups" | "trash" | "paths";
@@ -309,6 +310,7 @@ export function SettingsCenter({ lib, onClose }: { lib: LibraryController; onClo
               <div className="settings-divider" /><label className="settings-label" htmlFor={`${id}-target`}>迁移到新的空目录</label><div className="settings-input-action"><input id={`${id}-target`} value={targetDirectory} readOnly placeholder="请选择一个空文件夹" disabled={disabled} /><button type="button" disabled={disabled || !storage || storage.restartRequired} onClick={() => void run("选择应用数据空目录", async () => { const selected = await api.pickFolder(); if (mounted.current && selected) { setTargetDirectory(selected); setConfirmation(null); } })}><FolderOpen size={15} />选择空目录</button></div>
               <p className="settings-hint">只复制应用资料与缓存，不移动游戏或读物，原目录保留。数据量较大时可能耗时；固定 AppData 位置仅保留一个微小的路径指针。</p><div className="settings-actions"><button type="button" className="settings-primary" disabled={disabled || !storage || storage.restartRequired || !targetDirectory || targetDirectory === storage.directory} onClick={() => ask({ kind: "migrate", directory: targetDirectory })}>迁移数据并重启</button></div>
             </Section>
+            <AppDataCleanup getRevision={lib.getLibraryRevision} disabled={disabled} run={run} />
           </>}
 
           {tab === "backups" && <>

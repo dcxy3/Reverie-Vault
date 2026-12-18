@@ -35,6 +35,7 @@
     "test:startup": "node scripts/test-startup-ui.cjs",
     "test:startup:toggle": "node tests/startup-toggle-ui.cjs",
     "test:settings:ui": "node tests/settings-center-ui.cjs",
+    "test:cleanup:ui": "node tests/app-cleanup-ui.cjs",
     "dist": "npm run build && electron-builder --win dir && node scripts/brand-windows-exe.cjs",
     "dist:portable": "npm run dist && electron-builder --prepackaged release/win-unpacked --win portable",
     "dist:installer": "npm run dist && electron-builder --prepackaged release/win-unpacked --win nsis",
