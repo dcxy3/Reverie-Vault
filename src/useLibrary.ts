@@ -112,7 +112,9 @@ export function useLibrary() {
       });
     }
 
-    const missing = paths.filter((imagePath) => !/^https?:\/\//i.test(imagePath) && !imageCache[imagePath]);
+    // An empty result is a cached failure, not an unrequested path. Otherwise
+    // missing files keep updating imageCache and retriggering this effect.
+    const missing = paths.filter((imagePath) => !/^https?:\/\//i.test(imagePath) && !Object.hasOwn(imageCache, imagePath));
     if (missing.length === 0) return;
 
     let cancelled = false;

@@ -2,6 +2,40 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { createLibraryHarness, gameFixture } = require("./use-library-harness.cjs");
 
+for (const failure of ["empty", "reject"]) {
+  test(`失效封面读取${failure === "empty" ? "返回空值" : "抛出异常"}后不循环重试`, async () => {
+    let reads = 0;
+    const harness = createLibraryHarness([gameFixture({ coverPath: "missing-cover.png" })], {
+      readImageDataUrl: async () => {
+        reads++;
+        if (failure === "reject") throw new Error("文件已删除");
+        return "";
+      }
+    });
+    let lib = await harness.flush();
+    assert.equal(reads, 1);
+    assert.equal(lib.imageCache["missing-cover.png"], "");
+    lib.persistGame({ ...lib.games[0], title: "只修改标题" });
+    lib = await harness.flush();
+    assert.equal(reads, 1, "无关的游戏状态变化也不应重试失效路径");
+    assert.equal(lib.games[0].title, "只修改标题");
+  });
+}
+
+test("成功封面正常缓存，切换到新路径后可继续读取", async () => {
+  const reads = [];
+  const harness = createLibraryHarness([gameFixture({ coverPath: "cover-a.png" })], {
+    readImageDataUrl: async file => { reads.push(file); return `data:image/png;base64,${file}`; }
+  });
+  let lib = await harness.flush();
+  assert.deepEqual(reads, ["cover-a.png"]);
+  assert.equal(lib.imageCache["cover-a.png"], "data:image/png;base64,cover-a.png");
+  lib.persistGame({ ...lib.games[0], coverPath: "cover-b.png" });
+  lib = await harness.flush();
+  assert.deepEqual(reads, ["cover-a.png", "cover-b.png"]);
+  assert.equal(lib.imageCache["cover-b.png"], "data:image/png;base64,cover-b.png");
+});
+
 test("编辑期间游戏结束，保存资料不得回滚游玩记录", async () => {
   const harness = createLibraryHarness([gameFixture()]);
   let lib = await harness.flush();
