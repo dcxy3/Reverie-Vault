@@ -9,6 +9,7 @@ const { decodeTextBuffer } = require("./text-decoder.cjs");
 const { createFileResponse, createPdfResponse } = require("./pdf-stream.cjs");
 const { compactBackupReplacer, createBackupPayload, restoreLibraryBackup } = require("./library-backup.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
+const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
 protocol.registerSchemesAsPrivileged([{
   scheme: "reverie-reader",
@@ -25,7 +26,7 @@ app.setPath("userData", fs.existsSync(legacyUserDataPath) ? legacyUserDataPath :
   const activePlaySessions = new Map();
   const readingWatchers = new Map();
   const readingWatchTimers = new Map();
-  const mangaResourceTokens = new Map();
+  const readerResourceUrls = createReaderResourceUrls();
   const mangaArchiveCache = new Map();
   let musicWorker = null;
   let musicRequestId = 0;
@@ -208,16 +209,13 @@ async function configureProxy(proxyPort) {
 }
 
 function issueMangaResourceUrl(resource) {
-  const resourceKey = resource.kind === "archive"
-    ? `${resource.archivePath}\0${resource.entryName}`
-    : resource.filePath;
-  for (const [token, existing] of mangaResourceTokens) {
-    if (existing.key === resourceKey) return `reverie-reader://media/${token}`;
-  }
-  const token = crypto.randomUUID();
-  mangaResourceTokens.set(token, { ...resource, key: resourceKey });
-  while (mangaResourceTokens.size > 2000) mangaResourceTokens.delete(mangaResourceTokens.keys().next().value);
-  return `reverie-reader://media/${token}`;
+  return readerResourceUrls.issue(resource);
+}
+
+function clearReaderResources() {
+  readerResourceUrls.clear();
+  for (const archive of mangaArchiveCache.values()) archive.promise.then(({ zipFile }) => zipFile.close()).catch(() => undefined);
+  mangaArchiveCache.clear();
 }
 
 function mangaImageMime(fileName) {
@@ -239,7 +237,9 @@ async function mangaArchiveIndex(archivePath) {
     return { zipFile, entries };
   })();
   mangaArchiveCache.set(archivePath, { size: stat.size, mtimeMs: stat.mtimeMs, promise });
-  promise.catch(() => mangaArchiveCache.delete(archivePath));
+  promise.catch(() => {
+    if (mangaArchiveCache.get(archivePath)?.promise === promise) mangaArchiveCache.delete(archivePath);
+  });
   return promise;
 }
 
@@ -260,8 +260,7 @@ async function createArchiveImageResponse(resource) {
 
 function registerMangaResourceProtocol() {
   protocol.handle("reverie-reader", async (request) => {
-    const token = new URL(request.url).pathname.replace(/^\//, "");
-    const resource = mangaResourceTokens.get(token);
+    const resource = readerResourceUrls.resolve(request.url);
     if (!resource) return new Response("Reader resource not found", { status: 404 });
     try {
       if (resource.kind === "archive") return await createArchiveImageResponse(resource);
@@ -305,6 +304,7 @@ function createWindow() {
   const notifyFullscreenChanged = () => mainWindow.webContents.send("window:fullscreenChanged", { fullscreen: mainWindow.isFullScreen() });
   mainWindow.on("enter-full-screen", notifyFullscreenChanged);
   mainWindow.on("leave-full-screen", notifyFullscreenChanged);
+  mainWindow.on("closed", clearReaderResources);
 
   if (isDev) {
     mainWindow.loadURL(process.env.VITE_DEV_SERVER_URL);
@@ -3142,8 +3142,7 @@ app.on("before-quit", () => {
   readingWatchers.clear();
   for (const timer of readingWatchTimers.values()) clearTimeout(timer);
   readingWatchTimers.clear();
-  for (const archive of mangaArchiveCache.values()) archive.promise.then(({ zipFile }) => zipFile.close()).catch(() => undefined);
-  mangaArchiveCache.clear();
+  clearReaderResources();
   // Snapshot all active sessions so crash recovery uses exact elapsed time,
   // not wall-clock difference (critical for system shutdown without closing app)
   for (const [sid, s] of activePlaySessions) {
