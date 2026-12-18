@@ -17,7 +17,9 @@ import {
   CircleQuestionMark,
   Search,
   SlidersHorizontal,
-  Upload
+  Upload,
+  Video,
+  VideoOff
 } from "lucide-react";
 import { formatPlayTime } from "../utils";
 import type { LibraryController } from "../useLibrary";
@@ -25,6 +27,7 @@ import { LocalShelf } from "../components/LocalShelf";
 import { MusicPlayer, MusicPlayerBoundary } from "../components/MusicPlayer";
 import { isRemoteResource, ResilientImage, useOnlineStatus } from "../network";
 import reverieVaultIcon from "../assets/reverie-vault-icon.png";
+import { useStartupAnimation } from "../components/StartupExperience";
 
 type GlobalSearchResult = {
   id: string;
@@ -70,6 +73,7 @@ function mysteryRandom(seed: number) {
 
 export function CinemaLayout({ lib }: { lib: LibraryController }) {
   const isOnline = useOnlineStatus();
+  const { enabled: startupEnabled, toggle: toggleStartupAnimation } = useStartupAnimation();
   const [isChromePinned, setIsChromePinned] = React.useState(false);
   const [isFullscreen, setIsFullscreen] = React.useState(false);
   const [isMusicOpen, setIsMusicOpen] = React.useState(false);
@@ -228,8 +232,14 @@ export function CinemaLayout({ lib }: { lib: LibraryController }) {
 
       <div className="rail-reveal" aria-hidden="true" />
       <aside className={`rail ${isChromePinned ? "is-pinned" : ""}`}>
-        <button type="button" className="rail-logo" title="重播开屏动画" aria-label="重播开屏动画" onClick={() => window.dispatchEvent(new Event("reverie:replay-startup"))}>
+        <button type="button" className="rail-logo" disabled={!startupEnabled} title={startupEnabled ? "重播开屏动画" : "开屏动画已关闭，可使用下方开关开启"} aria-label="重播开屏动画" onClick={() => window.dispatchEvent(new Event("reverie:replay-startup"))}>
           <img src={reverieVaultIcon} alt="Reverie Vault" />
+        </button>
+        <button type="button" className={`rail-button startup-toggle${startupEnabled ? " active" : ""}`}
+          aria-label={startupEnabled ? "关闭开屏动画" : "开启开屏动画"} aria-pressed={startupEnabled}
+          title={startupEnabled ? "开屏动画已开启，下次启动时播放；点击关闭" : "开屏动画已关闭，不加载动画资源；点击开启"}
+          onClick={toggleStartupAnimation}>
+          {startupEnabled ? <Video size={20} /> : <VideoOff size={20} />}
         </button>
         <button className={viewMode === "library" && statusFilter === "全部" ? "rail-button active" : "rail-button"} aria-label="全部游戏" onClick={() => { setViewMode("library"); setStatusFilter("全部"); }}>
           <Home size={20} />
