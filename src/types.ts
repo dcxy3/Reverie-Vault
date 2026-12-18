@@ -148,11 +148,24 @@ export interface MetadataCandidate {
   coverUrl: string;
 }
 
+export interface LibraryState { games: Game[]; readingItems: ReadingItem[]; revision: string }
+export interface AppSettings { autoBackupEnabled: boolean; backupRetention: number; backupDirectory: string; backupWarning: string }
+export interface BackupVersion { id: string; createdAt: string; reason: string; gameCount: number; readingCount: number; bytes: number; warning?: string }
+export interface BackupPreview extends BackupVersion { games: Array<{ id: string; title: string }>; readingItems: Array<{ id: string; title: string; kind: ReadingItemKind }> }
+
 export interface LauncherApi {
+  loadLibraryState: () => Promise<LibraryState>;
+  getAppSettings: () => Promise<AppSettings>;
+  saveAppSettings: (patch: Partial<Pick<AppSettings, "autoBackupEnabled" | "backupRetention">>) => Promise<AppSettings>;
+  listBackupVersions: () => Promise<BackupVersion[]>;
+  createBackupVersion: () => Promise<BackupVersion>;
+  previewBackupVersion: (id: string) => Promise<BackupPreview>;
+  restoreBackupVersion: (id: string, revision: string) => Promise<LibraryState>;
+  openBackupFolder: () => Promise<void>;
   loadLibrary: () => Promise<Game[]>;
-  saveLibrary: (games: Game[]) => Promise<Game[]>;
+  saveLibrary: (games: Game[], revision: string) => Promise<Game[]>;
   loadReadingLibrary: () => Promise<ReadingItem[]>;
-  saveReadingLibrary: (items: ReadingItem[]) => Promise<ReadingItem[]>;
+  saveReadingLibrary: (items: ReadingItem[], revision: string) => Promise<ReadingItem[]>;
   pickReadingItems: (kind: ReadingItemKind) => Promise<PickedReadingItem[]>;
   readNovel: (item: ReadingItem) => Promise<ReadingTextDocument>;
   readManga: (item: ReadingItem) => Promise<ReadingMangaDocument>;
@@ -173,7 +186,7 @@ export interface LauncherApi {
   onFullscreenChanged: (callback: (payload: { fullscreen: boolean }) => void) => () => void;
   findReadingCoverCandidates: (item: ReadingItem) => Promise<ReadingCoverCandidate[]>;
   exportLibrary: (games: Game[], readingItems: ReadingItem[]) => Promise<string>;
-  importLibrary: () => Promise<{ games: Game[]; readingItems: ReadingItem[]; version: number } | null>;
+  importLibrary: (revision: string) => Promise<(LibraryState & { version: number }) | null>;
   pickLaunchFile: () => Promise<PickedLaunchFile | null>;
   pickImage: () => Promise<string | null>;
   pickFolder: () => Promise<string | null>;

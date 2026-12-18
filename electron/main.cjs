@@ -7,7 +7,9 @@ const { spawn, execFile, fork } = require("node:child_process");
 const yauzl = require("yauzl");
 const { decodeTextBuffer } = require("./text-decoder.cjs");
 const { createFileResponse, createPdfResponse } = require("./pdf-stream.cjs");
-const { compactBackupReplacer, createBackupPayload, restoreLibraryBackup } = require("./library-backup.cjs");
+const { compactBackupReplacer, createBackupPayload, parseLibraryBackup } = require("./library-backup.cjs");
+const { createBackupHistory } = require("./backup-history.cjs");
+const { createLibraryStore, atomicWriteJson, readJson } = require("./library-store.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
@@ -24,6 +26,7 @@ app.setPath("userData", fs.existsSync(legacyUserDataPath) ? legacyUserDataPath :
   const isDev = Boolean(process.env.VITE_DEV_SERVER_URL);
   let mainWindow;
   const activePlaySessions = new Map();
+  let pendingGameLaunches = 0;
   const readingWatchers = new Map();
   const readingWatchTimers = new Map();
   const readerResourceUrls = createReaderResourceUrls();
@@ -382,33 +385,57 @@ function journalSnapshot(sessionId, seconds) {
   }
 }
 
-function readLibrary() {
-  try {
-    return JSON.parse(fs.readFileSync(dataPath(), "utf8"));
-  } catch {
-    return [];
+const backupDirectory = path.join(app.getPath("userData"), "library-backups");
+const settingsFile = path.join(app.getPath("userData"), "app-settings.json");
+let lastAutomaticBackup = 0;
+let backupWarning = "";
+function readAppSettings() {
+  const settings = readJson(settingsFile, { autoBackupEnabled: true, backupRetention: 10 });
+  if (typeof settings.autoBackupEnabled !== "boolean" || !Number.isSafeInteger(settings.backupRetention) || settings.backupRetention < 3 || settings.backupRetention > 50) throw new Error("设置文件格式无效，未覆盖原文件");
+  return { autoBackupEnabled: settings.autoBackupEnabled, backupRetention: settings.backupRetention };
+}
+const libraryStore = createLibraryStore({
+  directory: path.join(app.getPath("userData"), "library"),
+  onReadingChanged: configureReadingWatchers,
+  beforeChange({ critical, reason }) {
+    if (critical) {
+      const snapshot = backupHistory.create(reason);
+      backupWarning = snapshot?.warning || "";
+      lastAutomaticBackup = Date.now();
+      return;
+    }
+    if (Date.now() - lastAutomaticBackup < 60000) return;
+    lastAutomaticBackup = Date.now();
+    try {
+      const snapshot = backupHistory.create(reason, { automatic: true });
+      if (snapshot) backupWarning = snapshot.warning || "";
+    } catch (error) {
+      backupWarning = `自动备份失败：${error.message}`;
+      console.warn(backupWarning);
+    }
   }
+});
+const backupHistory = createBackupHistory({
+  directory: backupDirectory, userDataDirectory: app.getPath("userData"),
+  readCollections: () => libraryStore.read(), getSettings: readAppSettings
+});
+function ensureMaintenanceAllowed() {
+  if (activePlaySessions.size || pendingGameLaunches) throw new Error("请先结束正在运行的游戏，再恢复、移除作品或修复路径");
 }
-
-function writeLibrary(games) {
-  fs.writeFileSync(dataPath(), JSON.stringify(games, null, 2), "utf8");
-  return games;
+function clearRestoredSessions(collections) {
+  return { ...collections, games: collections.games.map(game => ({ ...game, currentSessionId: null, currentSessionStartedAt: null })) };
 }
-
-function readReadingLibrary() {
-  try {
-    const items = JSON.parse(fs.readFileSync(readingDataPath(), "utf8"));
-    return Array.isArray(items) ? items : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeReadingLibrary(items) {
-  const safeItems = Array.isArray(items) ? items : [];
-  fs.writeFileSync(readingDataPath(), JSON.stringify(safeItems, null, 2), "utf8");
-  configureReadingWatchers(safeItems);
-  return safeItems;
+function readLibrary() { return libraryStore.read().games; }
+function writeLibrary(games) { return libraryStore.saveGames(games); }
+function readReadingLibrary() { return libraryStore.read().readingItems; }
+function writeReadingLibrary(items) { return libraryStore.saveReadingItems(items); }
+let normalizationInFlight = null;
+function loadRuntimeLibraryState() {
+  if (!normalizationInFlight) normalizationInFlight = Promise.resolve().then(async () => {
+    await normalizeLibraryForRuntime(readLibrary());
+    return libraryStore.read();
+  }).finally(() => { normalizationInFlight = null; });
+  return normalizationInFlight;
 }
 
 function configureReadingWatchers(items) {
@@ -2418,7 +2445,31 @@ async function findCoverCandidates(game, forceRefresh = false) {
   return candidates;
 }
 
-ipcMain.handle("library:load", async () => normalizeLibraryForRuntime(readLibrary()));
+ipcMain.handle("library:load", async () => (await loadRuntimeLibraryState()).games);
+ipcMain.handle("library:loadState", () => loadRuntimeLibraryState());
+ipcMain.handle("settings:get", () => ({ ...readAppSettings(), backupDirectory, backupWarning }));
+ipcMain.handle("settings:save", (_event, patch) => {
+  if (!patch || typeof patch !== "object" || Array.isArray(patch) || Object.keys(patch).some(key => !["autoBackupEnabled", "backupRetention"].includes(key))) throw new Error("设置参数无效");
+  const next = { ...readAppSettings(), ...patch };
+  if (typeof next.autoBackupEnabled !== "boolean" || !Number.isSafeInteger(next.backupRetention) || next.backupRetention < 3 || next.backupRetention > 50) throw new Error("备份保留数量应为 3 至 50 的整数");
+  atomicWriteJson(settingsFile, next);
+  return { ...next, backupDirectory, backupWarning };
+});
+ipcMain.handle("backup:list", () => backupHistory.list());
+ipcMain.handle("backup:create", () => backupHistory.create("手动备份"));
+ipcMain.handle("backup:preview", (_event, id) => backupHistory.preview(id));
+ipcMain.handle("backup:restore", (_event, id, revision) => {
+  ensureMaintenanceAllowed();
+  libraryStore.assertRevision(revision);
+  const current = libraryStore.read();
+  const parsed = parseLibraryBackup(backupHistory.read(id), current.readingItems);
+  return libraryStore.replace(clearRestoredSessions(parsed), { revision, reason: "恢复历史版本前的安全备份" });
+});
+ipcMain.handle("backup:openFolder", async () => {
+  fs.mkdirSync(backupDirectory, { recursive: true });
+  const error = await shell.openPath(backupDirectory);
+  if (error) throw new Error(error);
+});
 
 ipcMain.handle("window:toggleFullscreen", () => {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
@@ -2568,7 +2619,10 @@ ipcMain.handle("music:logout", async () => {
   writeMusicCookie("");
 });
 
-ipcMain.handle("library:save", (_event, games) => writeLibrary(games));
+ipcMain.handle("library:save", (_event, games, revision) => {
+  libraryStore.assertRevision(revision);
+  return libraryStore.saveGames(games, { revision });
+});
 
 async function findReadingCoverCandidates(item) {
   const query = String(item?.title || "").trim();
@@ -2604,7 +2658,10 @@ ipcMain.handle("reader:load", () => {
   return items;
 });
 
-ipcMain.handle("reader:save", (_event, items) => writeReadingLibrary(items));
+ipcMain.handle("reader:save", (_event, items, revision) => {
+  libraryStore.assertRevision(revision);
+  return libraryStore.saveReadingItems(items, { revision });
+});
 
 ipcMain.handle("reader:findCoverCandidates", async (_event, item) => findReadingCoverCandidates(item).catch((error) => { console.warn("reader cover search failed:", error.message); return []; }));
 
@@ -2842,7 +2899,8 @@ ipcMain.handle("library:export", async (_event, games, readingItems) => {
   return result.filePath;
 });
 
-ipcMain.handle("library:import", async () => {
+ipcMain.handle("library:import", async (_event, revision) => {
+  libraryStore.assertRevision(revision);
   const result = await dialog.showOpenDialog(mainWindow, {
     title: "Import library backup",
     properties: ["openFile"],
@@ -2853,12 +2911,10 @@ ipcMain.handle("library:import", async () => {
   const stat = fs.statSync(backupFile);
   if (stat.size > 25 * 1024 * 1024) throw new Error("备份文件异常过大，已取消导入");
   const data = JSON.parse(fs.readFileSync(backupFile, "utf8"));
-  return restoreLibraryBackup(data, {
-    readGames: readLibrary,
-    readReadingItems: readReadingLibrary,
-    writeGames: writeLibrary,
-    writeReadingItems: writeReadingLibrary
-  });
+  ensureMaintenanceAllowed();
+  libraryStore.assertRevision(revision);
+  const parsed = parseLibraryBackup(data, readReadingLibrary());
+  return { ...libraryStore.replace(clearRestoredSessions(parsed), { revision, reason: "导入外部备份前的安全备份" }), version: parsed.version };
 });
 
 ipcMain.handle("image:readDataUrl", async (_event, imagePath) => {
@@ -3031,8 +3087,7 @@ function finishPlaySession(sessionId) {
   if (current.monitorTimer) clearTimeout(current.monitorTimer);
   if (current.watchdogTimer) clearInterval(current.watchdogTimer);
 
-  // Clear session journal on clean finish
-  journalRemove(sessionId);
+  // Keep the recovery journal until the finished session is safely persisted.
   const endedMs = Date.now();
   const endedAt = new Date(endedMs).toISOString();
   const durationSeconds = Math.max(0, Math.round((endedMs - current.startedMs) / 1000));
@@ -3054,6 +3109,7 @@ function finishPlaySession(sessionId) {
     game.lastPlayedAt = endedAt;
   }
   writeLibrary(games);
+  journalRemove(sessionId);
 
   const payload = {
     gameId: current.gameId,
@@ -3072,6 +3128,8 @@ function finishPlaySession(sessionId) {
 
 
 ipcMain.handle("game:launch", async (_event, game) => {
+  pendingGameLaunches++;
+  try {
   if (!game?.executablePath || !fs.existsSync(game.executablePath)) {
     throw new Error("Launch file does not exist");
   }
@@ -3120,6 +3178,7 @@ ipcMain.handle("game:launch", async (_event, game) => {
   });
   child.unref();
   return { launched: true, sessionId, startedAt };
+  } finally { pendingGameLaunches--; }
 });
 
 app.whenReady().then(() => {

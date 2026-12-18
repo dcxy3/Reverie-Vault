@@ -15,10 +15,24 @@ function createLibraryHarness(initialGames, apiOverrides = {}) {
   let sessionEnded;
   let controller;
   const savedLibraries = [];
+  const savedReadingLibraries = [];
+  const windowTimers = [];
   const api = {
     loadLibrary: async () => structuredClone(initialGames),
     loadReadingLibrary: async () => [],
+    loadLibraryState: async () => ({ games: await api.loadLibrary(), readingItems: await api.loadReadingLibrary(), revision: "test-revision" }),
     saveLibrary: async games => { savedLibraries.push(structuredClone(games)); },
+    saveReadingLibrary: async items => { savedReadingLibraries.push(structuredClone(items)); },
+    pickLaunchFile: async () => null,
+    pickReadingItems: async () => [],
+    pickImage: async () => "",
+    searchMetadataCandidates: async () => [],
+    findCoverCandidates: async () => [],
+    applyMetadataCandidate: async () => ({}),
+    rescanMetadata: async () => ({}),
+    launchGame: async () => ({ launched: true }),
+    exportLibrary: async () => "",
+    importLibrary: async () => null,
     onPlaySessionEnded: callback => { sessionEnded = callback; return () => {}; },
     readImageDataUrl: async () => "",
     sampleButtonPalette: async () => null,
@@ -46,7 +60,10 @@ function createLibraryHarness(initialGames, apiOverrides = {}) {
   };
   const cache = new Map();
   const globals = {
-    window: { galLauncher: api, addEventListener() {}, removeEventListener() {}, setInterval: () => 1, clearInterval() {} },
+    window: {
+      galLauncher: api, addEventListener() {}, removeEventListener() {}, setInterval: () => 1, clearInterval() {},
+      setTimeout(callback) { windowTimers.push(callback); return windowTimers.length; }
+    },
     document: { documentElement: { style: { setProperty() {}, removeProperty() {} } } },
     navigator: { onLine: true },
     Image: class {},
@@ -92,7 +109,8 @@ function createLibraryHarness(initialGames, apiOverrides = {}) {
     throw new Error("Hook did not settle after 30 renders");
   }
   return {
-    flush, savedLibraries,
+    flush, savedLibraries, savedReadingLibraries,
+    runWindowTimers() { for (const callback of windowTimers.splice(0)) callback(); },
     get controller() { return controller; },
     endSession(event) { sessionEnded(event); }
   };

@@ -4,6 +4,7 @@ import type {
   CoverCandidate,
   Game,
   GameStatus,
+  LibraryState,
   MetadataCandidate,
   PickedLaunchFile,
   PlaySessionEndedEvent
@@ -41,19 +42,67 @@ export function useLibrary() {
   const [ctxMenu, setCtxMenu] = useState<{ game: Game; x: number; y: number } | null>(null);
   const shelfRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    window.galLauncher.loadLibrary().then((loaded) => {
-      setGames(loaded);
-      setSelectedId(loaded[0]?.id ?? "");
+  const libraryRevision = useRef("");
+  // In-flight UI work belongs to the state it started from, even when a no-op
+  // maintenance response reuses the same persisted revision.
+  const libraryGeneration = useRef(0);
+  const editGeneration = useRef(0);
+  const skipNextGameSave = useRef(false);
+  function captureLibraryRequest() {
+    const generation = libraryGeneration.current;
+    const revision = libraryRevision.current;
+    return () => generation === libraryGeneration.current && revision === libraryRevision.current;
+  }
+  function applyLibraryState(state: LibraryState) {
+    libraryGeneration.current++;
+    editGeneration.current++;
+    libraryRevision.current = state.revision;
+    skipNextGameSave.current = true;
+    setGames(state.games);
+    setReadingItems(state.readingItems);
+    setSelectedId(current => state.games.some(game => game.id === current) ? current : state.games[0]?.id ?? "");
+    setDraft(null);
+    setIsEditing(false);
+    setIsInfoOpen(false);
+    setIsCoverPickerOpen(false);
+    setIsCandidatePickerOpen(false);
+    setIsFindingCovers(false);
+    setIsSearchingMetadata(false);
+    setCoverCandidates([]);
+    setMetadataCandidates([]);
+    setCoverPickerGameId("");
+    setCandidateGameId("");
+    setMetadataKeyword("");
+    setCtxMenu(null);
+    setNotice("");
+    setImageCache({});
+  }
+  function reportSaveError(error: unknown) {
+    setNotice(error instanceof Error ? error.message : "资料保存失败，请刷新后重试");
+  }
+  function persistReadingItems(items: ReadingItem[]) {
+    const isCurrent = captureLibraryRequest();
+    void window.galLauncher.saveReadingLibrary(items, libraryRevision.current).catch(error => {
+      if (isCurrent()) reportSaveError(error);
     });
+  }
+  useEffect(() => {
+    const isCurrent = captureLibraryRequest();
+    let cancelled = false;
+    window.galLauncher.loadLibraryState().then(state => {
+      if (!cancelled && isCurrent()) applyLibraryState(state);
+    }).catch(error => {
+      if (!cancelled && isCurrent()) reportSaveError(error);
+    });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
-    window.galLauncher.loadReadingLibrary().then(setReadingItems);
-  }, []);
-
-  useEffect(() => {
-    if (games.length > 0) window.galLauncher.saveLibrary(games);
+    if (skipNextGameSave.current) { skipNextGameSave.current = false; return; }
+    const isCurrent = captureLibraryRequest();
+    if (libraryRevision.current && games.length > 0) void window.galLauncher.saveLibrary(games, libraryRevision.current).catch(error => {
+      if (isCurrent()) reportSaveError(error);
+    });
   }, [games]);
 
   useEffect(() => {
@@ -117,6 +166,7 @@ export function useLibrary() {
     const missing = paths.filter((imagePath) => !/^https?:\/\//i.test(imagePath) && !Object.hasOwn(imageCache, imagePath));
     if (missing.length === 0) return;
 
+    const isCurrent = captureLibraryRequest();
     let cancelled = false;
     Promise.all(
       missing.map(async (imagePath) => {
@@ -127,7 +177,7 @@ export function useLibrary() {
         }
       })
     ).then((entries) => {
-      if (cancelled) return;
+      if (cancelled || !isCurrent()) return;
       setImageCache((current) => ({ ...current, ...Object.fromEntries(entries) }));
     });
 
@@ -141,6 +191,7 @@ export function useLibrary() {
   const selectedAssetPath = selected ? selected.backgroundPath || selected.coverPath : "";
 
   useEffect(() => {
+    const isCurrent = captureLibraryRequest();
     let cancelled = false;
     const root = document.documentElement;
     const resetPalette = () => {
@@ -153,11 +204,11 @@ export function useLibrary() {
     }
 
     window.galLauncher.sampleButtonPalette(selectedAssetPath).then((palette) => {
-      if (cancelled || !palette) return;
+      if (cancelled || !isCurrent() || !palette) return;
       root.style.setProperty("--adaptive-action-rgb", palette.actionRgb);
       root.style.setProperty("--adaptive-chrome-rgb", palette.chromeRgb);
     }).catch(() => {
-      if (!cancelled) resetPalette();
+      if (!cancelled && isCurrent()) resetPalette();
     });
 
     return () => {
@@ -177,9 +228,10 @@ export function useLibrary() {
 
   useEffect(() => {
     if (!selected || selected.bgmRatingCheckedAt) return;
+    const isCurrent = captureLibraryRequest();
     let cancelled = false;
     window.galLauncher.lookupBangumiRating(selected).then((rating) => {
-      if (cancelled) return;
+      if (cancelled || !isCurrent()) return;
       setGames((current) =>
         current.map((game) =>
           game.id === selected.id
@@ -188,7 +240,7 @@ export function useLibrary() {
         )
       );
     }).catch(() => {
-      if (cancelled) return;
+      if (cancelled || !isCurrent()) return;
       setGames((current) =>
         current.map((game) =>
           game.id === selected.id
@@ -280,6 +332,7 @@ export function useLibrary() {
   }
 
   async function openMetadataCandidates(game: Game, keyword = "") {
+    const isCurrent = captureLibraryRequest();
     if (!navigator.onLine) {
       setNotice("当前处于离线模式，已跳过在线资料搜索");
       setMetadataCandidates([]);
@@ -293,52 +346,59 @@ export function useLibrary() {
     setNotice("正在搜索资料候选");
     try {
       const candidates = await window.galLauncher.searchMetadataCandidates(game, keyword);
+      if (!isCurrent()) return;
       setMetadataCandidates(candidates);
       setIsCandidatePickerOpen(true);
       setNotice(candidates.length ? "" : "没有找到可靠的资料候选");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "搜索资料失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "搜索资料失败");
     } finally {
-      setIsSearchingMetadata(false);
+      if (isCurrent()) setIsSearchingMetadata(false);
     }
   }
 
   async function applyMetadataCandidate(candidate: MetadataCandidate) {
+    const isCurrent = captureLibraryRequest();
     const game = games.find((item) => item.id === candidateGameId);
     if (!game) return;
     setNotice("正在应用资料");
     try {
       const metadata = await window.galLauncher.applyMetadataCandidate(game, candidate);
+      if (!isCurrent()) return;
       persistGame(mergeMetadata(game, metadata));
       setIsCandidatePickerOpen(false);
       setNotice(`已应用资料：${candidate.title}`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "应用资料失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "应用资料失败");
     }
   }
 
   async function addGame() {
+    const isCurrent = captureLibraryRequest();
     try {
       const picked = await window.galLauncher.pickLaunchFile();
-      if (!picked) return;
+      if (!isCurrent() || !picked) return;
       const next = makeGame(picked);
       setGames((current) => [next, ...current]);
       setSelectedId(next.id);
       setViewMode("library");
       setNotice("已添加，正在搜索候选资料");
       window.setTimeout(() => {
+        if (!isCurrent()) return;
         openMetadataCandidates(next).catch((error) => {
-          setNotice(error instanceof Error ? error.message : "搜索资料失败，游戏已添加");
+          if (isCurrent()) setNotice(error instanceof Error ? error.message : "搜索资料失败，游戏已添加");
         });
       }, 0);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "添加游戏失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "添加游戏失败");
     }
   }
 
   async function launch(game: Game) {
+    const isCurrent = captureLibraryRequest();
     try {
       const result = await window.galLauncher.launchGame(game);
+      if (!isCurrent()) return;
       const startedAt = result.startedAt ?? nowIso();
       setGames((current) =>
         current.map((item) =>
@@ -357,48 +417,52 @@ export function useLibrary() {
       );
       setNotice(result.sessionId ? "游戏已启动，正在记录游玩时长" : "游戏已启动");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "启动失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "启动失败");
     }
   }
 
   async function rescanMetadata(game: Game) {
+    const isCurrent = captureLibraryRequest();
     if (!navigator.onLine) {
       setNotice("当前处于离线模式，无法重新获取在线资料");
       return;
     }
     try {
       const metadata = await window.galLauncher.rescanMetadata(game);
+      if (!isCurrent()) return;
       const next = mergeMetadata(game, metadata);
       persistGame(next);
       await openMetadataCandidates(next);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "自动识别失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "自动识别失败");
     }
   }
 
   async function exportBackup() {
+    const isCurrent = captureLibraryRequest();
     try {
       const filePath = await window.galLauncher.exportLibrary(games, readingItems);
+      if (!isCurrent()) return;
       if (filePath) setNotice(`备份已导出：${games.length} 个游戏，${readingItems.length} 本读物`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "导出失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "导出失败");
     }
   }
 
   async function importBackup() {
+    const isCurrent = captureLibraryRequest();
     try {
-      const imported = await window.galLauncher.importLibrary();
-      if (!imported) return;
-      setGames(imported.games);
-      setReadingItems(imported.readingItems);
-      setSelectedId(imported.games[0]?.id ?? "");
+      const imported = await window.galLauncher.importLibrary(libraryRevision.current);
+      if (!isCurrent() || !imported) return;
+      applyLibraryState(imported);
       setNotice(`备份已恢复：${imported.games.length} 个游戏，${imported.readingItems.length} 本读物`);
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "恢复失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "恢复失败");
     }
   }
 
   async function findCovers(game: Game, forceRefresh = false) {
+    const isCurrent = captureLibraryRequest();
     if (!navigator.onLine) {
       setNotice("当前处于离线模式，无法查找在线封面");
       return;
@@ -408,14 +472,15 @@ export function useLibrary() {
     setNotice("正在查找横版封面候选");
     try {
       const candidates = await window.galLauncher.findCoverCandidates(game, forceRefresh);
+      if (!isCurrent()) return;
       setCoverCandidates(candidates);
       setCoverPickerGameId(game.id);
       setIsCoverPickerOpen(true);
       setNotice(candidates.length ? "" : "没有找到可信横版候选图");
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "查找横版封面失败");
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "查找横版封面失败");
     } finally {
-      setIsFindingCovers(false);
+      if (isCurrent()) setIsFindingCovers(false);
     }
   }
 
@@ -446,18 +511,23 @@ export function useLibrary() {
     setGames((current) => {
       const next = current.filter((item) => item.id !== game.id);
       if (selectedId === game.id) setSelectedId(next[0]?.id ?? "");
-      window.galLauncher.saveLibrary(next);
+      const isCurrent = captureLibraryRequest();
+      void window.galLauncher.saveLibrary(next, libraryRevision.current).catch(error => {
+        if (isCurrent()) reportSaveError(error);
+      });
       return next;
     });
     setNotice("已从游戏库移除");
   }
 
   function startEdit(game: Game) {
+    editGeneration.current++;
     setDraft({ ...game, tags: [...game.tags] });
     setIsEditing(true);
   }
 
   function closeEdit() {
+    editGeneration.current++;
     setDraft(null);
     setIsEditing(false);
   }
@@ -479,28 +549,40 @@ export function useLibrary() {
   }
 
   async function chooseImage(field: "coverPath" | "backgroundPath") {
-    const imagePath = await window.galLauncher.pickImage();
-    if (!imagePath || !draft) return;
-    retryFailedImage(imagePath);
-    setDraft({ ...draft, [field]: imagePath });
+    const isCurrent = captureLibraryRequest();
+    const requestEdit = editGeneration.current;
+    try {
+      const imagePath = await window.galLauncher.pickImage();
+      if (!isCurrent() || requestEdit !== editGeneration.current || !imagePath || !draft) return;
+      retryFailedImage(imagePath);
+      setDraft(current => current?.id === draft.id ? { ...current, [field]: imagePath } : current);
+    } catch (error) {
+      if (isCurrent() && requestEdit === editGeneration.current) setNotice(error instanceof Error ? error.message : "选择图片失败");
+    }
   }
 
   async function importReadingItems(kind: ReadingItemKind) {
-    const picked = await window.galLauncher.pickReadingItems(kind);
-    if (!picked.length) return;
-    setReadingItems((current) => {
-      const existingPaths = new Set(current.map((item) => item.filePath));
-      const additions = picked
-        .filter((item: PickedReadingItem) => !existingPaths.has(item.filePath))
-        .map((item: PickedReadingItem) => ({
-          ...item,
-          id: crypto.randomUUID(),
-          importedAt: new Date().toISOString()
-        }));
-      const next = [...additions, ...current];
-      void window.galLauncher.saveReadingLibrary(next);
-      return next;
-    });
+    const isCurrent = captureLibraryRequest();
+    try {
+      const picked = await window.galLauncher.pickReadingItems(kind);
+      if (!isCurrent() || !picked.length) return;
+      setReadingItems((current) => {
+        if (!isCurrent()) return current;
+        const existingPaths = new Set(current.map((item) => item.filePath));
+        const additions = picked
+          .filter((item: PickedReadingItem) => !existingPaths.has(item.filePath))
+          .map((item: PickedReadingItem) => ({
+            ...item,
+            id: crypto.randomUUID(),
+            importedAt: new Date().toISOString()
+          }));
+        const next = [...additions, ...current];
+        persistReadingItems(next);
+        return next;
+      });
+    } catch (error) {
+      if (isCurrent()) setNotice(error instanceof Error ? error.message : "导入读物失败");
+    }
   }
 
   function saveReadingProgress(itemId: string, page: number, chapter: string, mangaPage?: number, position?: { mangaOffset?: number; location?: string }) {
@@ -508,7 +590,7 @@ export function useLibrary() {
       const next = current.map((item) => item.id === itemId
         ? { ...item, lastReadPage: page, lastReadChapter: chapter, ...(Number.isInteger(mangaPage) ? { lastReadMangaPage: mangaPage } : {}), ...(position?.mangaOffset !== undefined ? { lastReadMangaOffset: position.mangaOffset } : {}), ...(position?.location ? { lastReadLocation: position.location } : {}), lastReadAt: new Date().toISOString() }
         : item);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
   }
@@ -518,7 +600,7 @@ export function useLibrary() {
     if (!nextTitle) return;
     setReadingItems((current) => {
       const next = current.map((item) => item.id === itemId ? { ...item, title: nextTitle } : item);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
   }
@@ -529,7 +611,7 @@ export function useLibrary() {
       const next = current.map((item) => item.id === itemId
         ? { ...item, totalReadingSeconds: (item.totalReadingSeconds ?? 0) + seconds, lastReadAt: new Date().toISOString() }
         : item);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
   }
@@ -538,7 +620,7 @@ export function useLibrary() {
     if (!confirm(`从书架中移除「${item.title}」？不会删除硬盘上的本地文件。`)) return false;
     setReadingItems((current) => {
       const next = current.filter((entry) => entry.id !== item.id);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
     return true;
@@ -547,7 +629,7 @@ export function useLibrary() {
   function setReadingCover(itemId: string, coverUrl: string, coverSource: string) {
     setReadingItems((current) => {
       const next = current.map((item) => item.id === itemId ? { ...item, coverUrl, coverSource } : item);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
   }
@@ -555,7 +637,7 @@ export function useLibrary() {
   function setReadingLocalCover(itemId: string, coverPath: string) {
     setReadingItems((current) => {
       const next = current.map((item) => item.id === itemId ? { ...item, coverPath, coverUrl: undefined, coverSource: "本地图片" } : item);
-      void window.galLauncher.saveReadingLibrary(next);
+      persistReadingItems(next);
       return next;
     });
   }
@@ -590,6 +672,8 @@ export function useLibrary() {
   return {
     games,
     readingItems,
+    applyLibraryState,
+    getLibraryRevision: () => libraryRevision.current,
     selectedId, setSelectedId,
     query, setQuery,
     statusFilter, setStatusFilter,
