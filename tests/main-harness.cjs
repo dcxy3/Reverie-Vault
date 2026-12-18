@@ -23,8 +23,9 @@ function loadMainHarness(directory, { respectBootstrap = false, singleInstance =
     loadFile() {} loadURL() {} isDestroyed() { return false; }
   }
   const dialog = { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) };
+  const shell = { openPath: async () => "" };
   const electron = {
-    app, BrowserWindow, dialog, shell: { openPath: async () => "" },
+    app, BrowserWindow, dialog, shell,
     Menu: { setApplicationMenu() {} },
     ipcMain: { handle: (channel, callback) => handlers.set(channel, callback) },
     protocol: { registerSchemesAsPrivileged() {}, handle() {} }
@@ -37,7 +38,7 @@ function loadMainHarness(directory, { respectBootstrap = false, singleInstance =
     console, Buffer, URL, Response, Request, structuredClone, setTimeout, clearTimeout, setInterval, clearInterval, setImmediate
   }, { filename: mainPath });
   if (ready) ready();
-  return { app, dialog, handlers, get window() { return window; },
+  return { app, dialog, shell, handlers, get window() { return window; },
     async call(channel, ...args) {
       if (!handlers.has(channel)) throw new Error(`Missing IPC ${channel}`);
       return handlers.get(channel)({}, ...args);

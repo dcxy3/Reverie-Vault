@@ -1,6 +1,9 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("galLauncher", {
+  getAppCleanupInfo: () => ipcRenderer.invoke("cleanup:getInfo"),
+  requestAppCleanup: (mode, confirmation, revision) => ipcRenderer.invoke("cleanup:request", mode, confirmation, revision),
+  exportAppDataBeforeReset: () => ipcRenderer.invoke("cleanup:exportBackup"),
   getStorageLocation: () => ipcRenderer.invoke("storage:get"),
   relocateAppData: (newDirectory, revision) => ipcRenderer.invoke("storage:relocate", newDirectory, revision),
   openDataFolder: () => ipcRenderer.invoke("storage:openFolder"),

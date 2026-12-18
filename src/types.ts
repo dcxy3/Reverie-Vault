@@ -154,6 +154,10 @@ export interface TrashEntry { id: string; originalId: string; title: string; kin
 export interface BackupVersion { id: string; createdAt: string; reason: string; gameCount: number; readingCount: number; bytes: number; warning?: string }
 export interface BackupPreview extends BackupVersion { games: Array<{ id: string; title: string }>; readingItems: Array<{ id: string; title: string; kind: ReadingItemKind }> }
 
+export type AppCleanupMode = "cache" | "reset";
+export interface AppCleanupResult { mode: AppCleanupMode; completedAt: string; deletedFiles: number; deletedBytes: number; warnings: string[]; success: boolean }
+export interface AppCleanupInfo { directory: string; cacheItems: string[]; resetItems: string[]; pendingMode: AppCleanupMode | null; lastResult: AppCleanupResult | null }
+
 export interface StorageLocation { directory: string; defaultDirectory: string; pendingDirectory: string | null; restartRequired: boolean; migrationWarning?: string }
 export interface LibraryPathIssue { collection: "games" | "readingItems"; itemId: string; title: string; field: string; path: string; status: "missing" | "unavailable" | "wrong-type"; message: string }
 export interface LibraryPathReport { checked: number; healthy: number; missing: number; unavailable: number; wrongType: number; issues: LibraryPathIssue[]; skipped: number; uniquePaths: number }
@@ -161,6 +165,9 @@ export interface LibraryPathChange { collection: "games" | "readingItems"; itemI
 export interface LibraryPathMappingPreview { token: string; revision: string; oldRoot: string; newRoot: string; changes: LibraryPathChange[]; applicable: number; checked: number; skipped: number; uniquePaths: number }
 
 export interface LauncherApi {
+  getAppCleanupInfo: () => Promise<AppCleanupInfo>;
+  requestAppCleanup: (mode: AppCleanupMode, confirmation: string, revision: string) => Promise<AppCleanupInfo>;
+  exportAppDataBeforeReset: () => Promise<string>;
   getStorageLocation: () => Promise<StorageLocation>;
   relocateAppData: (newDirectory: string, revision: string) => Promise<StorageLocation>;
   openDataFolder: () => Promise<void>;

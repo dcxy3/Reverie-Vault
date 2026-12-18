@@ -13,6 +13,7 @@ const { createLibraryStore, atomicWriteJson, readJson } = require("./library-sto
 const { createLibraryTrash } = require("./library-trash.cjs");
 const { createPathMaintenance } = require("./path-maintenance.cjs");
 const { createStorageLocation } = require("./storage-location.cjs");
+const { createAppCleanup } = require("./app-cleanup.cjs");
 const { buildProcessQuery, parseProcessIds } = require("./process-monitor.cjs");
 const { createReaderResourceUrls } = require("./reader-resources.cjs");
 
@@ -37,6 +38,17 @@ const storageStartup = storageLocation.resolve();
 fs.mkdirSync(storageStartup.directory, { recursive: true });
 app.setPath("userData", storageStartup.directory);
 const applicationDataRoot = app.getPath("userData");
+const appCleanup = createAppCleanup({ directory: applicationDataRoot });
+try {
+  const result = appCleanup.runPending();
+  if (result && !result.success) console.warn("应用数据清理未全部完成", result.warnings);
+} catch (error) {
+  // Never open a writable profile if an old reset request cannot be consumed:
+  // the next startup must not replay that request over newly created data.
+  dialog.showErrorBox?.("应用数据清理已被安全阻止", `${error.message}\n未切换数据目录。请检查目录权限，保留原文件后再试。`);
+  app.exit?.(1);
+  throw error;
+}
 app.setPath("sessionData", applicationDataRoot);
 for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", "crash-dumps"]]) {
   const directory = path.join(applicationDataRoot, child);
@@ -49,6 +61,7 @@ for (const [name, child] of [["temp", "temp"], ["logs", "logs"], ["crashDumps", 
   const activePlaySessions = new Map();
   let pendingGameLaunches = 0;
   let relocationPending = false;
+  let cleanupRestartPending = false;
   const readingWatchers = new Map();
   const readingWatchTimers = new Map();
   const readerResourceUrls = createReaderResourceUrls();
@@ -443,6 +456,7 @@ const backupHistory = createBackupHistory({
 });
 const libraryTrash = createLibraryTrash({ file: path.join(app.getPath("userData"), "library", "trash.json"), store: libraryStore });
 function ensureMaintenanceAllowed() {
+  if (cleanupRestartPending) throw new Error("即将重启清理应用数据，请稍候");
   if (relocationPending) throw new Error("即将重启迁移数据，请稍候");
   if (activePlaySessions.size || pendingGameLaunches) throw new Error("请先结束正在运行的游戏，再恢复、移除作品或修复路径");
 }
@@ -2474,6 +2488,43 @@ ipcMain.handle("library:loadState", () => loadRuntimeLibraryState());
 function runtimeStorageStatus() {
   return { ...storageLocation.getStatus(), directory: applicationDataRoot, ...(storageStartup.migrationWarning ? { migrationWarning: storageStartup.migrationWarning } : {}) };
 }
+ipcMain.handle("cleanup:getInfo", () => appCleanup.getInfo());
+ipcMain.handle("cleanup:request", (_event, mode, confirmation, revision) => {
+  ensureMaintenanceAllowed();
+  libraryStore.assertRevision(revision);
+  if (storageLocation.getStatus().restartRequired) throw new Error("请先完成存储位置迁移，再清理应用数据");
+  const info = appCleanup.schedule(mode, confirmation);
+  cleanupRestartPending = true;
+  setTimeout(() => { app.relaunch(); app.quit(); }, 250);
+  return info;
+});
+ipcMain.handle("cleanup:exportBackup", async () => {
+  ensureMaintenanceAllowed();
+  const result = await dialog.showSaveDialog(mainWindow, {
+    title: "重置前导出资料备份（请选择应用数据目录之外的位置）",
+    defaultPath: `reverie-vault-before-reset-${new Date().toISOString().replace(/[:.]/g, "-")}.json`,
+    filters: [{ name: "JSON", extensions: ["json"] }]
+  });
+  if (result.canceled || !result.filePath) return "";
+  ensureMaintenanceAllowed();
+  const target = path.resolve(result.filePath);
+  const relative = path.relative(applicationDataRoot, target);
+  if (!path.isAbsolute(result.filePath) || path.extname(target).toLowerCase() !== ".json") throw new Error("请选择绝对路径下的 JSON 备份文件");
+  if (relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))) throw new Error("备份必须保存在当前应用数据目录之外，否则重置时可能被清除");
+  // A directory junction must not disguise a backup destination inside the
+  // profile that the user is about to reset. The picker supplies an existing parent.
+  const physicalRoot = fs.realpathSync(applicationDataRoot);
+  const physicalTarget = path.join(fs.realpathSync(path.dirname(target)), path.basename(target));
+  const physicalRelative = path.relative(physicalRoot, physicalTarget);
+  if (physicalRelative === "" || (physicalRelative !== ".." && !physicalRelative.startsWith(`..${path.sep}`) && !path.isAbsolute(physicalRelative))) throw new Error("备份位置实际位于应用数据目录内，请选择其他磁盘目录");
+  if (fs.existsSync(target)) {
+    const stat = fs.lstatSync(target);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1) throw new Error("不能将重置备份写入链接或特殊文件");
+  }
+  const current = libraryStore.read();
+  atomicWriteJson(target, createBackupPayload(current.games, current.readingItems));
+  return target;
+});
 ipcMain.handle("storage:get", () => runtimeStorageStatus());
 ipcMain.handle("storage:openFolder", async () => {
   const error = await shell.openPath(applicationDataRoot);
@@ -3184,6 +3235,7 @@ function finishPlaySession(sessionId) {
 
 
 ipcMain.handle("game:launch", async (_event, game) => {
+  if (cleanupRestartPending) throw new Error("即将重启清理应用数据，暂不能启动游戏");
   if (relocationPending) throw new Error("即将重启迁移数据，暂不能启动游戏");
   pendingGameLaunches++;
   try {
@@ -3268,10 +3320,8 @@ app.on("before-quit", () => {
 });
 
 app.on("window-all-closed", () => {
-  // Clear cover candidate search cache on exit (not downloaded images — those may be in use)
-  try {
-    fs.rmSync(path.join(app.getPath("userData"), "library", "cover-candidate-cache"), { recursive: true, force: true });
-  } catch {}
+  // Cleanup is explicit, scoped and validated at a cold startup, not an
+  // unconditional recursive deletion on every ordinary window close.
   if (process.platform !== "darwin") app.quit();
 });
 
