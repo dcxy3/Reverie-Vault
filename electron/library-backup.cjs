@@ -72,7 +72,11 @@ function backupReadingItems(items) {
 function compactCollections(games, readingItems) {
   // Validate the original values before coercion, compaction or any disk write.
   validateBackupCollections(games, readingItems);
-  return JSON.parse(JSON.stringify({ games, readingItems: backupReadingItems(readingItems) }, compactBackupReplacer));
+  const compacted = JSON.parse(JSON.stringify({ games, readingItems: backupReadingItems(readingItems) }, compactBackupReplacer));
+  // The replacer may remove large embedded media strings. Required identifiers
+  // and paths must remain valid after that transformation as well.
+  validateBackupCollections(compacted.games, compacted.readingItems);
+  return compacted;
 }
 
 function createBackupPayload(games, readingItems) {

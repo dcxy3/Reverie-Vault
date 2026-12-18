@@ -103,6 +103,21 @@ test("第二个资料库写入失败时恢复两个原始资料库", () => {
   assert.deepEqual(store.readReadingItems(), oldReading);
 });
 
+test("精简后的备份仍须有效，不能将ID或路径清空后覆盖资料库", () => {
+  const dataUrl = "data:image/png;base64," + "a".repeat(2048);
+  for (const [games, readingItems] of [
+    [[gameFixture({ id: dataUrl })], []],
+    [[gameFixture({ id: dataUrl }), gameFixture({ id: dataUrl + "b" })], []],
+    [[], [readingFixture({ id: dataUrl })]],
+    [[], [readingFixture({ filePath: dataUrl })]]
+  ]) {
+    const store = memoryStore();
+    assert.throws(() => restoreLibraryBackup({ games, readingItems }, store), /备份/);
+    assert.equal(store.writes.length, 0);
+    assert.throws(() => createBackupPayload(games, readingItems), /备份/);
+  }
+});
+
 test("导出保持轻量元数据策略且不修改输入对象", () => {
   const game = gameFixture({ coverPath: "data:image/png;base64," + "a".repeat(2048) });
   const item = readingFixture({ content: "不应备份正文" });
