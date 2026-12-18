@@ -15,7 +15,13 @@ export default defineConfig({
   }],
   server: {
     port: 5173,
-    strictPort: false
+    strictPort: false,
+    watch: {
+      // Atomic editors briefly create locked sibling staging directories on
+      // Windows. Watching these can crash chokidar with EBUSY; final files
+      // remain watched, so ordinary source changes still trigger HMR.
+      ignored: [/(?:^|[\\/])\.[^\\/]+\.tmpdir(?:[\\/]|$)/, /(?:^|[\\/])[^\\/]+\.tmp$/]
+    }
   },
   build: {
     outDir: "dist",
