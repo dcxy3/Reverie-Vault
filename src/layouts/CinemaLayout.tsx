@@ -29,6 +29,7 @@ import { MusicPlayer, MusicPlayerBoundary } from "../components/MusicPlayer";
 import { isRemoteResource, ResilientImage, useOnlineStatus } from "../network";
 import reverieVaultIcon from "../assets/reverie-vault-icon.png";
 import { useStartupAnimation } from "../components/StartupExperience";
+import { VirtualGameList } from "../components/VirtualGameList";
 
 type GlobalSearchResult = {
   id: string;
@@ -90,33 +91,55 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
   const mysteryLaunchTimerRef = React.useRef<number | null>(null);
   const mysteryAudioRef = React.useRef<HTMLAudioElement | null>(null);
   const mysteryAudioUrlRef = React.useRef("");
+  const mysteryAudioLoadRef = React.useRef<Promise<HTMLAudioElement | null> | null>(null);
+  const mysteryAudioMountedRef = React.useRef(true);
+  const mysteryAudioPlayRequestRef = React.useRef(0);
   React.useEffect(() => window.galLauncher.onFullscreenChanged(({ fullscreen }) => setIsFullscreen(fullscreen)), []);
-  React.useEffect(() => () => {
-    if (mysteryEffectTimerRef.current !== null) window.clearTimeout(mysteryEffectTimerRef.current);
-    if (mysteryLaunchTimerRef.current !== null) window.clearTimeout(mysteryLaunchTimerRef.current);
-    mysteryAudioRef.current?.pause();
-    if (mysteryAudioUrlRef.current) URL.revokeObjectURL(mysteryAudioUrlRef.current);
+  React.useEffect(() => {
+    mysteryAudioMountedRef.current = true;
+    return () => {
+      mysteryAudioMountedRef.current = false;
+      if (mysteryEffectTimerRef.current !== null) window.clearTimeout(mysteryEffectTimerRef.current);
+      if (mysteryLaunchTimerRef.current !== null) window.clearTimeout(mysteryLaunchTimerRef.current);
+      mysteryAudioRef.current?.pause();
+      mysteryAudioRef.current = null;
+      if (mysteryAudioUrlRef.current) URL.revokeObjectURL(mysteryAudioUrlRef.current);
+      mysteryAudioUrlRef.current = "";
+    };
   }, []);
 
-  React.useEffect(() => {
-    let disposed = false;
-    void window.galLauncher.readCialloAudio().then((data) => {
-      if (disposed) return;
-      const audioUrl = URL.createObjectURL(new Blob([data], { type: "audio/mpeg" }));
-      mysteryAudioUrlRef.current = audioUrl;
-      mysteryAudioRef.current = new Audio(audioUrl);
-      mysteryAudioRef.current.preload = "auto";
-    }).catch(() => undefined);
-    return () => { disposed = true; };
-  }, []);
+  function playMysteryAudio() {
+    const request = ++mysteryAudioPlayRequestRef.current;
+    if (!mysteryAudioLoadRef.current) {
+      // The audio IPC and Blob allocation are deferred until this button is
+      // actually used. Rapid clicks share one read and replay only the latest.
+      mysteryAudioLoadRef.current = window.galLauncher.readCialloAudio().then((data) => {
+        if (!mysteryAudioMountedRef.current) return null;
+        const audioUrl = URL.createObjectURL(new Blob([data], { type: "audio/mpeg" }));
+        mysteryAudioUrlRef.current = audioUrl;
+        try {
+          const audio = new Audio(audioUrl);
+          audio.preload = "auto";
+          mysteryAudioRef.current = audio;
+          return audio;
+        } catch {
+          URL.revokeObjectURL(audioUrl);
+          mysteryAudioUrlRef.current = "";
+          return null;
+        }
+      }).catch(() => null);
+    }
+    void mysteryAudioLoadRef.current.then((audio) => {
+      if (!audio || !mysteryAudioMountedRef.current || request !== mysteryAudioPlayRequestRef.current) return;
+      audio.pause();
+      audio.currentTime = 0;
+      void audio.play().catch(() => undefined);
+    });
+  }
 
   function triggerMysteryButton() {
     if (isMysteryLaunching) return;
-    if (mysteryAudioRef.current) {
-      mysteryAudioRef.current.pause();
-      mysteryAudioRef.current.currentTime = 0;
-      void mysteryAudioRef.current.play().catch(() => undefined);
-    }
+    playMysteryAudio();
     setMysterySpin((value) => value + 1);
     if (mysteryClickCount === 0) {
       setMysteryClickCount(1);
@@ -154,7 +177,7 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
     filteredGames,
     collectionGames,
     readingItems,
-    remoteImagePaths,
+    setVisibleImagePaths,
     counts,
     totalSeconds,
     recentGames,
@@ -212,11 +235,6 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
 
   return (
     <>
-      <div className="image-preload" aria-hidden="true">
-        {isOnline && remoteImagePaths.map((imagePath) => (
-          <img key={imagePath} src={imagePath} alt="" />
-        ))}
-      </div>
       <div className="backdrop" style={{ backgroundImage: selectedImage && (isOnline || !isRemoteResource(selectedImage)) ? `url("${selectedImage}")` : undefined }} />
       {fadingImage && (isOnline || !isRemoteResource(fadingImage)) && <div className="backdrop fading" style={{ backgroundImage: `url("${fadingImage}")` }} />}
       <div className="backdrop-mask" />
@@ -356,12 +374,14 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
               </div>
               <button className="collection-top-button" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>⌃</button>
             </div>
-            <div className="collection-wall">
-              {collectionGames.map((game) => {
+            <VirtualGameList mode="collection" items={collectionGames} onVisibleImagePaths={setVisibleImagePaths}
+              empty={<div className="collection-empty"><Library size={36} /><strong>暂无匹配作品</strong><span>换个关键词再看看收藏柜。</span></div>}
+              renderItem={(game, _index, virtualProps) => {
                 const posterImage = imageCache[game.coverPath] || imageCache[game.backgroundPath];
                 return (
                   <button
                     key={game.id}
+                    {...virtualProps}
                     className="collection-poster-card"
                     aria-label={game.title}
                     onContextMenu={(e) => openContextMenu(e, game)}
@@ -394,15 +414,8 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
                     </div>
                   </button>
                 );
-              })}
-              {collectionGames.length === 0 && (
-                <div className="collection-empty">
-                  <Library size={36} />
-                  <strong>暂无匹配作品</strong>
-                  <span>换个关键词再看看收藏柜。</span>
-                </div>
-              )}
-            </div>
+              }}
+            />
           </section>
         ) : viewMode === "reading" ? (
           <LocalShelf items={readingItems} selectedItemId={searchReadingTarget.id} selectionRequest={searchReadingTarget.request} onImport={importReadingItems} onSaveProgress={saveReadingProgress} onRename={renameReadingItem} onAddReadingTime={addReadingTime} onRemoveItem={removeReadingItem} onSetCover={setReadingCover} onSetLocalCover={setReadingLocalCover} />
@@ -418,24 +431,18 @@ export function CinemaLayout({ lib, onOpenSettings }: { lib: LibraryController; 
                   <span>{filteredGames.length} 部</span>
                 </div>
 
-                <div
-                  className="cover-row"
-                  ref={shelfRef}
-                  onWheel={(event) => {
-                    const element = shelfRef.current;
-                    if (!element) return;
-                    element.scrollLeft += event.deltaY || event.deltaX;
-                  }}
-                >
-                  {filteredGames.map((game, index) => (
-                    <button key={game.id} className={`shelf-card ${game.id === selected?.id ? "active" : ""}`} style={{ '--i': index } as React.CSSProperties} onClick={() => setSelectedId(game.id)} onContextMenu={(e) => openContextMenu(e, game)} aria-label={game.title}>
+                <VirtualGameList mode="shelf" items={filteredGames} selectedId={selected.id} scrollRef={shelfRef} onVisibleImagePaths={setVisibleImagePaths}
+                  renderItem={(game, index, virtualProps) => (
+                    <button key={game.id} {...virtualProps} className={`shelf-card ${game.id === selected.id ? "active" : ""}`}
+                      style={{ ...virtualProps.style, '--i': index < 12 ? index : 0 } as React.CSSProperties}
+                      onClick={() => setSelectedId(game.id)} onContextMenu={(e) => openContextMenu(e, game)} aria-label={game.title}>
                       <div className="shelf-cover">
                         <ResilientImage src={imageCache[game.coverPath]} alt="" fallback={<span className="cover-missing-state"><ImageOff size={24} /><b>封面丢失了喵</b></span>} />
                         <span>{game.title}</span>
                       </div>
                     </button>
-                  ))}
-                </div>
+                  )}
+                />
               </section>
               <div className="showcase-overlay">
                 <p>{selected.developer || "Visual Novel"}</p>

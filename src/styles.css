@@ -982,6 +982,18 @@ button {
   display: none;
 }
 
+/* A single in-flow grid item preserves the complete scroll extent. The cards
+   keep their existing styles and are positioned inside this content box. */
+.virtual-game-list {
+  overflow-anchor: none;
+}
+
+.virtual-game-spacer {
+  position: relative;
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
 .shelf-card {
   display: grid;
   gap: 0;
