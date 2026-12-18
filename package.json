@@ -1,6 +1,6 @@
 {
   "name": "reverie-vault",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "private": true,
   "description": "A local game, light novel, manga and music library for Windows.",
   "main": "electron/main.cjs",
@@ -36,6 +36,8 @@
     "test:startup:toggle": "node tests/startup-toggle-ui.cjs",
     "test:settings:ui": "node tests/settings-center-ui.cjs",
     "test:cleanup:ui": "node tests/app-cleanup-ui.cjs",
+    "test:performance:ui": "node tests/library-render-ui.cjs",
+    "test:reader:resources": "node tests/reader-resource-ui.cjs",
     "dist": "npm run build && electron-builder --win dir && node scripts/brand-windows-exe.cjs",
     "dist:portable": "npm run dist && electron-builder --prepackaged release/win-unpacked --win portable",
     "dist:installer": "npm run dist && electron-builder --prepackaged release/win-unpacked --win nsis",

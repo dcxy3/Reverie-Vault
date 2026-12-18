@@ -6,17 +6,17 @@ Reverie Vault（绮梦藏馆）是一款面向 Windows 的本地 Galgame、视�
 
 ## 下载与版本选择
 
-当前版本：**0.4.0** · Windows x64。前往 [GitHub Releases](https://github.com/dcxy3/Reverie-Vault/releases/latest) 下载，查看 [更新日志](CHANGELOG.md) 和 [使用教程](docs/USER_GUIDE.md)。
+当前版本：**0.4.1** · Windows x64。前往 [GitHub Releases](https://github.com/dcxy3/Reverie-Vault/releases/latest) 下载，查看 [更新日志](CHANGELOG.md) 和 [使用教程](docs/USER_GUIDE.md)。
 
 | 文件 | 适合场景 | 使用方式 |
 | --- | --- | --- |
-| `Reverie.Vault.Setup.0.4.0.exe` | 推荐普通用户使用 | 运行安装程序，可选择安装目录并创建快捷方式 |
-| `Reverie.Vault.Portable.0.4.0.exe` | 临时免安装使用 | 单文件启动，每次运行会解压到 Windows 临时目录 |
-| `Reverie.Vault.Green.0.4.0.x64.zip` | 推荐长期免安装使用 | 完整解压后运行 `win-unpacked/Reverie Vault.exe` |
+| `Reverie.Vault.Setup.0.4.1.exe` | 推荐普通用户使用 | 运行安装程序，可选择安装目录并创建快捷方式 |
+| `Reverie.Vault.Portable.0.4.1.exe` | 临时免安装使用 | 单文件启动，每次运行会解压到 Windows 临时目录 |
+| `Reverie.Vault.Green.0.4.1.x64.zip` | 推荐长期免安装使用 | 完整解压后运行 `win-unpacked/Reverie Vault.exe` |
 
 GitHub 会将上传文件名中的空格替换为点；本地打包文件仍使用空格。校验文件中的名称与 GitHub 下载附件一致。
 
-三种版本都将资料库保存在用户的 AppData 目录，便携版不代表资料库会跟随 EXE 移动。升级前建议导出备份；不要删除原有 AppData 数据目录。
+三种版本默认将资料库保存在用户的 AppData 目录，可在统一设置中心自定义应用数据与缓存目录；便携版不代表资料库会自动跟随 EXE 移动。升级前建议导出备份；不要删除原有数据目录或保存位置的路径指针。
 
 绿色 ZIP 必须完整解压后使用。Windows 在压缩包预览界面中不会读取内部 EXE 的嵌入图标，因此预览时可能显示通用程序图标；这不代表 EXE 没有图标。请解压到一个新文件夹后查看和运行。
 
@@ -33,7 +33,10 @@ GitHub 会将上传文件名中的空格替换为点；本地打包文件仍使�
 - 全局搜索：模糊搜索游戏、轻小说和漫画，并自动跳转到对应项目。
 - 音乐播放器：支持网易云二维码登录、喜欢歌单和本地音乐播放。
 - 离线模式：网络不可用时停止联网功能，远程封面显示“封面丢失了喵”，本地内容继续正常使用。
-- 备份恢复：以较小的元数据备份文件保存游戏、小说、漫画与阅读记录，不复制大型本地内容。
+- 备份恢复：以较小的元数据备份文件保存游戏、小说、漫画与阅读记录，不复制大型本地内容；支持自动版本、恢复预览和回收站撤销。
+- 统一设置：集中管理启动偏好、手动路径检查／换盘修复、自定义数据目录及重启校验迁移，见[设置与迁移说明](<docs/统一设置与数据迁移.md>)。
+- 安全清理：缓存清理保留资料和登录；清空已知应用数据需输入确认文字，均在重启后执行，可先导出资料备份。详见[清理范围与限制](<docs/应用数据清理说明.md>)。
+- 大库优化：游戏架与收藏柜按可见区域渲染，图片按需加载、缓存与并发有界，阅读器关闭后释放归档资源；见[性能检查记录](<docs/性能检查与优化记录.md>)。
 - 其他功能：全屏、边缘停靠音乐面板、多种沉浸式交互。
 - 视频开屏：默认关闭，可通过左侧按钮栏的视频开关开启或关闭，并记住选择。关闭状态启动时不加载开屏组件、动画样式、视频或海报。开启后下次启动播放，也可点击侧栏顶部图标重播；点击画面、Esc 或空格跳过，系统设置减少动态效果时不自动播放。
 
@@ -93,6 +96,8 @@ npm run test:reader
 npm run build
 ```
 
-界面测试需可用的 Playwright（可通过 `PLAYWRIGHT_PACKAGE` 指定安装路径）。`npm run test:reader:ui` 需要运行中的本地开发服务；`npm run test:startup` 默认使用开发服务，也可在构建后设置 `STARTUP_TEST_PRODUCTION=1` 检查构建产物。测试使用隔离数据目录，不修改真实资料库。
+`npm test` 覆盖核心回归。构建后可运行 `npm run test:performance:ui`、`npm run test:reader:resources`、`npm run test:settings:ui`、`npm run test:cleanup:ui`、`npm run test:startup:toggle`，这些原生 Electron 回归不依赖 Playwright。
+
+旧版阅读器／开屏界面测试需可用的 Playwright（可通过 `PLAYWRIGHT_PACKAGE` 指定安装路径）。`npm run test:reader:ui` 需要运行中的本地开发服务；`npm run test:startup` 默认使用开发服务，也可在构建后设置 `STARTUP_TEST_PRODUCTION=1` 检查构建产物。测试使用隔离数据目录，不修改真实资料库。
 
 打包命令和发布检查见 [发布清单](docs/RELEASE_CHECKLIST.md)。
